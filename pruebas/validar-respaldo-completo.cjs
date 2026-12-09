@@ -35,32 +35,44 @@ const { PGlite } = require('../.test-tools/node_modules/@electric-sql/pglite');
     await query("update documentos set archivo_path='original/poe.pdf' where id=(select id from documentos limit 1)");
     await db.exec("insert into storage.objects(bucket_id,name,metadata) values('repositorios','original/manual.pdf','{\"size\":5}'),('documentos','original/poe.pdf','{\"size\":5}')");
     await db.exec("insert into log_auditoria(usuario,accion,tabla,detalle) select 'admin','PRUEBA','sistema',i::text from generate_series(1,1105) i");
+    await db.exec("insert into storage.objects(bucket_id,name) values('documentos','sin/referencia.pdf'),('documentos','sgde-backup-interno/temporal')");
     const original=await snapshot();
     assert.equal(original.tablas.log_auditoria.length,1105);
+    assert.ok(original.archivos.some(f=>f.path==='sin/referencia.pdf'));
+    assert.ok(!original.archivos.some(f=>f.path==='sgde-backup-interno/temporal'));
+    const actor=original.tablas.usuarios[0].auth_user_id;
+    assert.equal((await query('select sgde_backup_check_auth($1,$2) ok',[JSON.stringify(original.tablas.usuarios),actor]))[0].ok,true);
+    const foreignUsers=[...original.tablas.usuarios,{auth_user_id:randomUUID()}];
+    assert.equal((await query('select sgde_backup_check_auth($1,$2) ok',[JSON.stringify(foreignUsers),actor]))[0].ok,false);
     assert.equal(original.tablas.productos.find(x=>x.id===p).stock,'100.1234567890123456789');
     const flags=async()=>await query("select tgname,tgenabled from pg_trigger where not tgisinternal order by tgname");
     const initialFlags=await flags();
     const restore=async(tables,options={})=>{
         const before=await snapshot();
         const id=randomUUID();
-        await query("insert into sgde_backup_jobs(id,token_hash,actor,revision) values($1,'hash','admin',$2)",[id,before.revision]);
+        const receipt=randomUUID();
+        const revision=(await query("select sgde_backup_audit($1,'admin',$2) revision",[before.revision,receipt]))[0].revision;
+        await query("select sgde_backup_start($1,'admin',$2,'hash',$3,$4,$5,$6)",[
+            id,actor,revision,receipt,JSON.stringify(original.esquema),JSON.stringify(tables.usuarios)]);
         const files=[];
         const data=structuredClone(tables);
-        for(const [table,field,bucket] of [['archivos_repositorio','storage_path','repositorios'],['documentos','archivo_path','documentos']]){
-            for(const row of data[table]) if(row[field]) {
-                const path=`sgde-restauraciones/${id}/${randomUUID()}`;
-                await query("insert into storage.objects(bucket_id,name,metadata) values($1,$2,'{\"size\":5}')",[bucket,path]);
-                const revision=(await query('select sgde_backup_object_revision($1,$2) r',[bucket,path]))[0].r;
-                await query("insert into sgde_backup_files(job_id,bucket,path,sha256,bytes,object_revision) values($1,$2,$3,'abc',5,$4)",[id,bucket,path,revision]);
-                row[field]=path;files.push({bucket,path,sha256:'abc',bytes:5});
-            }
+        for(const {bucket,path} of original.archivos){
+            const revision=(await query('select sgde_backup_object_revision($1,$2) r',[bucket,path]))[0].r;
+            await query("insert into sgde_backup_files(job_id,bucket,path,sha256,bytes,object_revision) values($1,$2,$3,'abc',5,$4)",[id,bucket,path,revision]);
+            files.push({bucket,path,sha256:'abc',bytes:5});
         }
         if(options.changed)await db.exec("update productos set nombre=nombre||' cambiado' where codigo='D00031'");
         if(options.tampered)await query("update storage.objects set updated_at=updated_at+interval '1 second' where name=$1",[files[0].path]);
         if(options.missing) files.pop();
-        const result=await query('select sgde_backup_restore($1,$2,$3,$4) r',[
-            id,JSON.stringify(data),JSON.stringify(original.esquema),JSON.stringify(files)]);
-        return {result:result[0].r,id,files};
+        try {
+            const result=await query('select sgde_backup_restore($1,$2,$3,$4) r',[
+                id,JSON.stringify(data),JSON.stringify(original.esquema),JSON.stringify(files)]);
+            return {result:result[0].r,id,files};
+        } catch(error) {
+            await query("update sgde_backup_jobs set estado='revertido' where id=$1",[id]);
+            await query("delete from log_auditoria where registro_id=$1",[receipt]);
+            throw error;
+        }
     };
     const badStock=structuredClone(original.tablas);badStock.productos.find(x=>x.id===p).stock=999;
     await assert.rejects(restore(badStock),/stock y movimientos/);
@@ -72,7 +84,7 @@ const { PGlite } = require('../.test-tools/node_modules/@electric-sql/pglite');
     const cycle=structuredClone(original.tablas);cycle.carpetas.find(x=>x.id===parent).carpeta_padre_id=child;
     await assert.rejects(restore(cycle),/jerarquía/);
     assert.deepEqual((await snapshot()).tablas,original.tablas);
-    await assert.rejects(restore(original.tablas,{missing:true}),/no fue restaurado/);
+    await assert.rejects(restore(original.tablas,{missing:true}),/inventario no coincide/);
     await assert.rejects(restore(original.tablas,{tampered:true}),/sin verificar/);
     await assert.rejects(restore(original.tablas,{changed:true}),/información cambió/);
     await query('update productos set nombre=$1 where id=$2',[original.tablas.productos.find(x=>x.id===p).nombre,p]);
@@ -84,13 +96,15 @@ const { PGlite } = require('../.test-tools/node_modules/@electric-sql/pglite');
     assert.deepEqual((await snapshot()).tablas,original.tablas);
     await db.exec('drop trigger prueba_respaldo_falla on log_auditoria');
     const ok=await restore(original.tablas);
-    assert.equal(ok.result.archivos,2);
+    assert.equal(ok.result.archivos,3);
     const restored=await snapshot();
     for(const t of ['usuarios','productos','recepciones','recepcion_detalle','kardex_movimientos','carpetas','repositorios'])
         assert.deepEqual(restored.tablas[t],original.tablas[t],t);
     assert.equal(restored.tablas.documentos.length,original.tablas.documentos.length);
     assert.equal(restored.tablas.log_auditoria.filter(x=>x.accion==='RESTORE').length,1);
-    assert.ok(restored.tablas.archivos_repositorio[0].storage_path.startsWith(`sgde-restauraciones/${ok.id}/`));
+    assert.equal(restored.tablas.log_auditoria.filter(x=>x.accion==='BACKUP').length,1);
+    assert.deepEqual(restored.tablas.archivos_repositorio,original.tablas.archivos_repositorio);
+    assert.deepEqual(restored.tablas.documentos,original.tablas.documentos);
     assert.equal((await query("select count(*)::int n from storage.objects where name like 'original/%'"))[0].n,2);
     assert.deepEqual(await flags(),initialFlags);
     await assert.rejects(query('select sgde_backup_restore($1,$2,$3,$4)',[ok.id,JSON.stringify(original.tablas),JSON.stringify(original.esquema),'[]']),/completada/);

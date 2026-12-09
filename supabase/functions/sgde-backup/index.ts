@@ -42,21 +42,73 @@ async function confirmarClave(body: Record<string, unknown>, email: string, id: 
   await auth.auth.signOut({ scope: 'local' });
 }
 
+const INTERNAL = 'sgde-backup-interno/';
+type Metadata = { metadata?: { mimetype?: string; cacheControl?: string }; user_metadata?: Record<string, unknown> };
+type Journal = {
+  job_id: string; bucket: string; path: string; sha256: string; bytes: number;
+  object_revision: string; rollback_path: string | null; rollback_metadata: Metadata & { sha256?: string };
+};
+function uploadOptions(meta: Metadata, upsert: boolean) {
+  const cache = meta.metadata?.cacheControl?.match(/(?:^|max-age=)([0-9]+)/)?.[1];
+  return { upsert, contentType: meta.metadata?.mimetype || 'application/octet-stream',
+    ...(cache ? { cacheControl: cache } : {}), ...(meta.user_metadata ? { metadata: meta.user_metadata } : {}) };
+}
+async function objectRevision(bucket: string, path: string) {
+  return checked(await db.rpc('sgde_backup_object_revision', { p_bucket: bucket, p_path: path }));
+}
+async function activeJob() {
+  return checked(await db.from('sgde_backup_jobs').select('id')
+    .not('data_revision', 'is', null).in('estado', ['preparando', 'revirtiendo']).maybeSingle());
+}
 async function job(req: Request, actor: string) {
   const id = req.headers.get('x-backup-job');
   const token = req.headers.get('x-backup-token');
   if (!id || !/^[0-9a-f-]{36}$/i.test(id) || !token || token.length > 200) fail('Sesión de restauración inválida.', 401);
   const { data, error } = await db.from('sgde_backup_jobs').select('*').eq('id', id).maybeSingle();
-  if (error || !data || data.actor !== actor || data.token_hash !== await digest(encoder.encode(token)) ||
-      data.estado !== 'preparando' || Date.parse(data.expires_at) <= Date.now()) fail('La sesión venció o no es válida.', 401);
+  if (error || !data || data.actor_id !== actor || !data.data_revision ||
+      data.token_hash !== await digest(encoder.encode(token))) fail('La sesión no es válida.', 401);
   return data;
+}
+async function withLease<T>(id: string, recover: boolean, run: () => Promise<T>) {
+  if (!checked(await db.rpc('sgde_backup_lease', { p_job: id, p_recover: recover }))) {
+    fail('El trabajo está ocupado, venció o ya terminó. Comprueba su estado antes de reintentar.', 409);
+  }
+  try { return await run(); }
+  finally { checked(await db.from('sgde_backup_jobs').update({ lease_until: null }).eq('id', id)); }
+}
+async function removeRollback(row: Journal) {
+  if (row.rollback_path) await db.storage.from(row.bucket).remove([row.rollback_path]);
+}
+async function rollback(id: string, actor: string) {
+  return withLease(id, true, async () => {
+    const [row] = checked<Journal[]>(await db.from('sgde_backup_files').select('*').eq('job_id', id).limit(1));
+    if (!row) {
+      checked(await db.rpc('sgde_backup_aborted', { p_job: id, p_actor: actor }));
+      return { pendiente: false };
+    }
+    const storage = db.storage.from(row.bucket);
+    if (row.rollback_path) {
+      const previous = checked<Blob>(await storage.download(row.rollback_path));
+      const bytes = await previous.arrayBuffer();
+      if (await digest(bytes) !== row.rollback_metadata.sha256) fail('La copia de reversión está dañada.');
+      checked(await storage.upload(row.path, bytes, uploadOptions(row.rollback_metadata, true)));
+      const restored = checked<Blob>(await storage.download(row.path));
+      if (await digest(await restored.arrayBuffer()) !== await digest(bytes)) fail('No se pudo verificar la reversión.');
+    } else if (await objectRevision(row.bucket, row.path)) {
+      checked(await storage.remove([row.path]));
+      if (await objectRevision(row.bucket, row.path)) fail('El objeto nuevo sigue presente tras la reversión.');
+    }
+    checked(await db.from('sgde_backup_files').delete().eq('job_id', id).eq('bucket', row.bucket).eq('path', row.path));
+    await removeRollback(row);
+    return { pendiente: true };
+  });
 }
 
 Deno.serve(async (req: Request) => {
   const origin = req.headers.get('origin') || '';
   const cors = {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info, x-backup-job, x-backup-token, x-file-bucket, x-file-sha256',
+    'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info, x-backup-job, x-backup-token, x-file-bucket, x-file-sha256, x-file-info',
     'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Vary': 'Origin',
   };
   const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
@@ -68,58 +120,111 @@ Deno.serve(async (req: Request) => {
   try {
     const action = new URL(req.url).searchParams.get('action');
     const actor = await admin(req);
-    if (action === 'snapshot' || action === 'start') {
+    if (['snapshot', 'audit', 'start', 'recover'].includes(action || '')) {
       const body = await req.json();
       await confirmarClave(body, actor.email, actor.id);
-      const snapshot = checked<BackupSnapshot>(await db.rpc('sgde_backup_snapshot'));
-      if (action === 'snapshot') return reply(snapshot);
-      if (JSON.stringify(body.esquema) !== JSON.stringify(snapshot.esquema)) fail('La copia pertenece a otra versión de la base de datos. No se subieron archivos.');
+      const pending = await activeJob();
+      if (action === 'recover') return reply(pending ? await rollback(pending.id, actor.username) : { pendiente: false });
+      if (pending) fail('Existe una restauración pendiente. Usa Recuperar restauración pendiente para revertirla.', 409);
+      if (action === 'audit') {
+        const receipt = crypto.randomUUID();
+        const { data, error } = await db.rpc('sgde_backup_audit', {
+          p_revision: body.revision, p_actor: actor.username, p_receipt: receipt,
+        });
+        if (error) fail('No se pudo registrar la descarga o cambió el estado respaldado.');
+        return reply({ revision: data, receipt });
+      }
+      if (action === 'snapshot') return reply(checked<BackupSnapshot>(await db.rpc('sgde_backup_snapshot')));
       const id = crypto.randomUUID();
       const token = crypto.randomUUID() + crypto.randomUUID();
-      checked(await db.from('sgde_backup_jobs').insert({ id, actor: actor.username, revision: snapshot.revision,
-        token_hash: await digest(encoder.encode(token)) }));
+      const { error } = await db.rpc('sgde_backup_start', {
+        p_id: id, p_actor: actor.username, p_actor_id: actor.id, p_revision: body.revision,
+        p_receipt: body.receipt, p_schema: body.esquema, p_users: body.usuarios,
+        p_token_hash: await digest(encoder.encode(token)),
+      });
+      if (error) fail(error.code === '23505' ? 'Ya existe una restauración pendiente.' : error.message);
       return reply({ id, token });
     }
-    const session = await job(req, actor.username);
+    const session = await job(req, actor.id);
+    if (action === 'status') return reply({ estado: session.estado });
+    if (action === 'cleanup') {
+      if (session.estado !== 'completado') fail('El trabajo sigue activo.', 409);
+      const rows = checked<Journal[]>(await db.from('sgde_backup_files').select('*').eq('job_id', session.id)
+        .not('rollback_path', 'is', null).limit(20));
+      for (const row of rows) {
+        if (!row.rollback_path?.startsWith(`${INTERNAL}${session.id}/`)) fail('Ruta temporal inválida.');
+        checked(await db.storage.from(row.bucket).remove([row.rollback_path]));
+        checked(await db.from('sgde_backup_files').update({ rollback_path: null, rollback_metadata: null })
+          .eq('job_id', session.id).eq('bucket', row.bucket).eq('path', row.path));
+      }
+      return reply({ pendiente: rows.length === 20 });
+    }
+    if (action === 'rollback') {
+      if (session.estado === 'completado' || session.estado === 'revertido') return reply({ estado: session.estado, pendiente: false });
+      return reply(await rollback(session.id, actor.username));
+    }
     if (action === 'upload') {
       const bucket = req.headers.get('x-file-bucket') || '';
-      const expectedHash = req.headers.get('x-file-sha256') || '';
-      if (!['repositorios', 'documentos'].includes(bucket) || !/^[a-f0-9]{64}$/.test(expectedHash)) fail('Archivo inválido.');
-      const declared = Number(req.headers.get('content-length'));
-      if (declared > 50_000_000) fail('El archivo supera 50 MB.', 413);
+      const hash = req.headers.get('x-file-sha256') || '';
+      let info;
+      try { info = JSON.parse(decodeURIComponent(req.headers.get('x-file-info') || '%7B%7D')); }
+      catch { fail('Metadatos de archivo inválidos.'); }
+      const path = info.path;
+      if (!['repositorios', 'documentos'].includes(bucket) || !/^[a-f0-9]{64}$/.test(hash) ||
+          typeof path !== 'string' || path.length > 1024 || path.startsWith(INTERNAL) ||
+          path.includes(String.fromCharCode(92)) || path.split('/').some(p => !p || p === '.' || p === '..')) fail('Archivo o ruta inválidos.');
+      if (Number(req.headers.get('content-length')) > 50_000_000) fail('El archivo supera 50 MB.', 413);
       const bytes = await req.arrayBuffer();
       if (bytes.byteLength > 50_000_000) fail('El archivo supera 50 MB.', 413);
-      const hash = await digest(bytes);
-      if (hash !== expectedHash) fail('El contenido del archivo no coincide con su huella de integridad.');
-      const path = `sgde-restauraciones/${session.id}/${crypto.randomUUID()}`;
-      checked(await db.storage.from(bucket).upload(path, bytes, {
-        upsert: false, contentType: req.headers.get('content-type') || 'application/octet-stream',
+      if (await digest(bytes) !== hash) fail('El contenido del archivo no coincide con su huella de integridad.');
+      return reply(await withLease(session.id, false, async () => {
+        const storage = db.storage.from(bucket);
+        const existing = await objectRevision(bucket, path);
+        let rollbackPath = null;
+        let rollbackMetadata: Journal['rollback_metadata'] = {};
+        if (existing) {
+          rollbackMetadata = checked<Metadata>(await db.rpc('sgde_backup_storage_metadata', { p_bucket: bucket, p_path: path }));
+          const previous = checked<Blob>(await storage.download(path));
+          if (previous.size > 50_000_000) fail('Un objeto actual supera el límite del respaldo preventivo.');
+          rollbackPath = `${INTERNAL}${session.id}/${crypto.randomUUID()}`;
+          const oldBytes = await previous.arrayBuffer();
+          rollbackMetadata.sha256 = await digest(oldBytes);
+          checked(await storage.upload(rollbackPath, oldBytes, uploadOptions(rollbackMetadata, false)));
+          const copy = checked<Blob>(await storage.download(rollbackPath));
+          if (await digest(await copy.arrayBuffer()) !== rollbackMetadata.sha256) {
+            await storage.remove([rollbackPath]);
+            fail('No se pudo verificar la copia de reversión.');
+          }
+        }
+        if (await objectRevision(bucket, path) !== existing) {
+          if (rollbackPath) await storage.remove([rollbackPath]);
+          fail('El objeto cambió durante la restauración.');
+        }
+        // El diario se escribe antes de modificar el destino.
+        const row: Journal = { job_id: session.id, bucket, path, sha256: hash, bytes: bytes.byteLength,
+          object_revision: 'pendiente', rollback_path: rollbackPath, rollback_metadata: rollbackMetadata };
+        const { error } = await db.from('sgde_backup_files').insert(row);
+        if (error) { await removeRollback(row); fail('No se pudo registrar el objeto o la ruta está duplicada.'); }
+        checked(await storage.upload(path, bytes, uploadOptions(info, !!existing)));
+        const revision = await objectRevision(bucket, path);
+        const stored = checked<Blob>(await storage.download(path));
+        if (!revision || await objectRevision(bucket, path) !== revision ||
+            await digest(await stored.arrayBuffer()) !== hash) fail('No se pudo verificar el archivo almacenado.');
+        checked(await db.from('sgde_backup_files').update({ object_revision: revision })
+          .eq('job_id', session.id).eq('bucket', bucket).eq('path', path));
+        return { bucket, path, sha256: hash, bytes: bytes.byteLength };
       }));
-      const objectRevision = checked<string>(await db.rpc('sgde_backup_object_revision', { p_bucket: bucket, p_path: path }));
-      // Verificación de lectura: no basta con haber recibido la subida.
-      const stored = checked<Blob>(await db.storage.from(bucket).download(path));
-      const finalRevision = checked<string>(await db.rpc('sgde_backup_object_revision', { p_bucket: bucket, p_path: path }));
-      if (!objectRevision || objectRevision !== finalRevision || await digest(await stored.arrayBuffer()) !== hash) {
-        await db.storage.from(bucket).remove([path]);
-        fail('No se pudo verificar el archivo almacenado.');
-      }
-      const record = { job_id: session.id, bucket, path, sha256: hash, bytes: bytes.byteLength, object_revision: objectRevision };
-      const { error } = await db.from('sgde_backup_files').insert(record);
-      if (error) { await db.storage.from(bucket).remove([path]); fail('No se pudo registrar el archivo verificado.'); }
-      return reply(record);
     }
     if (action === 'commit') {
       const body = await req.json();
-      // El RPC verifica en bloque las revisiones de Storage guardadas después
-      // de comprobar cada SHA-256. No vuelve a descargar cientos de archivos
-      // en una sola petición, evitando el timeout de la Edge Function.
-      const files = body.archivos;
-      if (!Array.isArray(files)) fail('Lista de archivos inválida.');
-      const { data, error } = await db.rpc('sgde_backup_restore', {
-        p_job: session.id, p_tablas: body.tablas, p_esquema: body.esquema, p_archivos: files,
-      });
-      if (error) fail(error.message || 'La restauración fue revertida.');
-      return reply(data);
+      if (!Array.isArray(body.archivos)) fail('Lista de archivos inválida.');
+      return reply(await withLease(session.id, false, async () => {
+        const { data, error } = await db.rpc('sgde_backup_restore', {
+          p_job: session.id, p_tablas: body.tablas, p_esquema: body.esquema, p_archivos: body.archivos,
+        });
+        if (error) fail(error.message || 'La transacción de registros fue revertida.');
+        return data;
+      }));
     }
     fail('Operación desconocida.');
   } catch (err) {

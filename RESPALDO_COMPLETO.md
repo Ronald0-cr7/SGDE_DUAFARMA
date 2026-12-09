@@ -1,21 +1,12 @@
-# Copia completa del SGDE
+﻿# Respaldo y restauración de SGDE DUA FARMA
 
-Los dos botones de Repositorios ahora utilizan un respaldo completo **de los datos de la aplicación**. Esta función requiere instalar el SQL y publicar la Edge Function; no tiene una alternativa insegura que escriba las diez tablas desde el navegador.
-
-## Contenido
-
-- Usuarios y roles, productos, cabeceras y detalles de recepción, movimientos de Kardex, documentos, auditoría, repositorios, carpetas y registros de archivos.
-- Todos los archivos referenciados por `documentos.archivo_path` y `archivos_repositorio.storage_path`, incluidas versiones documentales anteriores que sigan registradas.
-- Fechas, identificadores, estados y relaciones originales. Las vistas y actas/Excel generados se reconstruyen a partir de esos datos; no necesitan una copia adicional.
-- Las columnas numéricas se transportan como texto dentro del manifiesto para conservar su precisión; PostgreSQL recupera los tipos numéricos al restaurar.
-- Los enlaces externos se conservan como enlaces. El respaldo de perfiles incluye sus UUID de Auth. Los archivos huérfanos, el código, la configuración, los secretos y las cuentas de Supabase Auth quedan fuera de la copia.
-
-La copia es un ZIP estándar sin contraseña. `repositorios/` conserva la jerarquía de repositorios y carpetas, `documentos/` agrupa por categoría, `datos/` contiene un JSON por tabla y `sgde.json` permite restaurar desde el sistema. Cada archivo tiene una huella SHA-256. Guarda el ZIP en un lugar privado. Los respaldos anteriores a Supabase Auth pueden contener contraseñas antiguas y requieren una migración separada.
+Los controles están en **Repositorios** y requieren una cuenta de administrador activa y su contraseña actual de Supabase Auth.
 
 ## Instalación en Supabase
 
-1. Ejecutar `sql/respaldo_completo.sql` en SQL Editor, después de las migraciones actuales del proyecto. No reemplaza ni elimina los datos existentes durante la instalación.
-2. Vincular este directorio al proyecto correcto de Supabase y configurar el origen exacto del sitio (sin barra final). Ejemplo, sustituyendo dominio y referencia:
+1. Usa primero un proyecto de pruebas. Aplica el esquema y las migraciones actuales del SGDE, incluida la configuración de Supabase Auth y RLS. Comprueba que los buckets privados `repositorios` y `documentos` existen.
+2. Ejecuta [sql/respaldo_completo.sql](sql/respaldo_completo.sql) en SQL Editor. Actualiza las tablas de control existentes, instala los RPC del rol de servicio y agrega las políticas de mantenimiento. El prefijo `sgde-backup-interno/` de ambos buckets queda reservado para el módulo.
+3. Vincula el proyecto y despliega la función desde esta carpeta. Sustituye la referencia y los orígenes por los de tu entorno, sin barra final.
 
    ```powershell
    supabase link --project-ref TU_REFERENCIA
@@ -23,52 +14,40 @@ La copia es un ZIP estándar sin contraseña. `repositorios/` conserva la jerarq
    supabase functions deploy sgde-backup
    ```
 
-3. La Edge Function utiliza `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` y `SUPABASE_ANON_KEY` de su entorno. Valida el token de Supabase Auth y el rol de administrador activo en cada solicitud. Verifica la contraseña actual al iniciar un respaldo o restauración y exige un token temporal adicional para las etapas de restauración.
-4. Publicar también `html/repositorios.html`, `js/repositorios.js`, `js/backupZip.js` y `js/respaldoCompleto.js` en el alojamiento habitual. Usar HTTPS o localhost para Web Crypto. Los navegadores actuales deben soportar `<dialog>`.
-5. Ensayar primero con un proyecto de pruebas y datos ficticios. La autorización para editar los archivos locales no equivale a haber instalado la función en el proyecto remoto.
+4. La función usa `SUPABASE_URL`, `SUPABASE_ANON_KEY` y `SUPABASE_SERVICE_ROLE_KEY` en su entorno. Mantén la clave de servicio en Supabase. Conserva la configuración de `supabase/config.toml`. La función verifica el JWT con Auth y comprueba el rol en cada solicitud.
+5. Publica `html/repositorios.html`, `js/respaldoCompleto.js` y `js/backupZip.js` junto con el sitio. Usa Chrome o Edge con HTTPS o localhost para guardar el ZIP directamente en disco.
 
-## Crear una copia
+## Descargar copia de seguridad
 
-1. Coordinar una ventana sin operaciones de otros usuarios.
-2. Ingresar como administrador y pulsar **Crear copia de seguridad**.
-3. Elegir dónde guardar el ZIP e ingresar únicamente la contraseña actual de administrador para autorizar la descarga. No se crea ni cambia una contraseña.
-4. Mantener la pestaña abierta. El estado muestra la cantidad de archivos descargados. La función obtiene una instantánea consistente de las diez tablas y comprueba nuevamente su revisión al terminar las descargas. Si hay cambios, no genera la copia y solicita reintentar.
-5. Comprobar que se guardó el `.zip` y que se pueden abrir sus archivos y carpetas.
+El ZIP v4 contiene las diez tablas operativas de SGDE, incluidos perfiles, roles e historial de auditoría, además de los objetos activos de ambos buckets, incluso los que carecen de referencias en las tablas. Conserva UUID, enlaces, jerarquías, rutas y metadatos. Las cantidades numéricas de PostgreSQL se exportan como texto para preservar su precisión.
 
-## Restaurar una copia
+El manifiesto `sgde.json` incluye el esquema, el inventario, los conteos y los SHA-256. `sgde.sha256` verifica el manifiesto y `datos/` contiene el JSON de cada tabla. Los archivos referenciados se organizan para su consulta y `archivos-fisicos/` contiene los archivos sin referencia. El manifiesto conserva la ruta exacta de cada objeto de Storage, incluida la de los archivos organizados bajo un nombre diferente dentro del ZIP. Guarda el ZIP en un lugar privado.
 
-1. Generar primero una copia del estado actual y cerrar las sesiones de los demás trabajadores.
-2. Seleccionar el `.zip` completo, generado con el esquema actual. Antes de subir los archivos se comprueban el manifiesto, las referencias y todos los SHA-256.
-3. Revisar el aviso e ingresar la contraseña del administrador actual.
-4. Los archivos se cargan a rutas nuevas y se vuelven a descargar para verificar sus huellas en el servidor. Los anteriores no se sobrescriben ni eliminan. Se necesita espacio libre adicional equivalente al tamaño de los archivos recuperados.
-5. El servidor comprueba las revisiones de los objetos verificados y reemplaza las diez tablas en una transacción. Conserva las claves foráneas activas; suspende temporalmente los triggers de negocio para no alterar saldos ni versiones al importar. Si falla una relación, un saldo, la auditoría u otra inserción, PostgreSQL revierte los registros y el estado de los triggers.
-6. Se añade un evento RESTORE a la bitácora recuperada. Al finalizar, se cierra la sesión. Vuelve a ingresar con tu correo y contraseña actuales de Supabase Auth.
+Si un registro apunta a un objeto ausente o cambia el estado durante la descarga, el flujo informa del problema. El respaldo preventivo de una restauración puede documentar referencias ya rotas en `referencias_faltantes` y guardar todos los objetos presentes. Ese ZIP preventivo documenta el estado previo y se rechaza como origen de una restauración completa.
 
-Si cambió la base durante la preparación, el servidor rechaza la restauración. Si se pierde la respuesta de confirmación, **no asumir que hubo reversión**: revisar los datos y la bitácora antes de repetir. Un token de una restauración completada no puede volver a ejecutar la operación.
+## Restaurar copia de seguridad
 
-## Alcance y precauciones
+1. Coordina una ventana de mantenimiento. Detén las escrituras con credenciales de servicio o procesos externos durante la operación. El flujo limita el acceso de los clientes normales a Storage mientras se aplica o revierte un trabajo.
+2. Elige un ZIP y revisa el resumen. Confirma con tu contraseña actual y elige el destino del ZIP preventivo. La función exige que se registre el respaldo preventivo y que su revisión siga vigente antes de abrir el trabajo.
+3. Los UUID de Supabase Auth referenciados deben existir en el proyecto destino. También se requiere que la copia conserve activo como administrador al usuario que inicia la restauración. En una migración entre proyectos, prepara previamente las cuentas con los UUID originales mediante un procedimiento administrativo separado. Las contraseñas, sesiones, tokens y las tablas técnicas de respaldo quedan fuera del ZIP.
+4. Storage se restaura por bucket y ruta original. Los objetos que ya ocupan esas rutas se guardan temporalmente y se verifica su copia antes de reemplazarlos. El módulo vuelve a leer cada objeto restaurado para comprobar el SHA-256. Los objetos que solo existen en el destino se conservan.
+5. PostgreSQL restaura las tablas en una transacción, verifica claves y relaciones y añade el evento `RESTORE` a `log_auditoria`. Conserva el evento `BACKUP` preventivo. Después se eliminan las copias temporales del trabajo completado y se solicita iniciar sesión nuevamente.
+6. Ante un fallo confirmado, el módulo intenta revertir los cambios de Storage mediante el diario de `sgde_backup_files`. Si se cierra el navegador o falla la conexión, usa **Recuperar restauración pendiente** con una cuenta de administrador. Esta opción revierte el trabajo pendiente aun cuando su token haya vencido. Si la solicitud anterior dejó un bloqueo de ejecución, espera hasta diez minutos y vuelve a pulsar el botón. Un trabajo confirmado queda fuera de la reversión.
 
-- Los antiguos ZIP `backup_biblioteca_*.zip` son parciales y el nuevo flujo los rechaza para evitar interpretarlos como copias completas. Conservarlos; para migrarlos se necesita un procedimiento separado.
-- Se requiere la misma estructura de columnas. Después de aplicar la migración de Kardex por lote, ejecuta la versión actual de `sql/respaldo_completo.sql` para validar los saldos acumulados por lote y genera un respaldo nuevo. La función rechaza esquemas diferentes y saldos inconsistentes.
-- Límite de 50 MB por archivo y ZIP estándar menor que 4 GB, con un máximo de 65534 entradas. La creación escribe un archivo a la vez directamente en disco mediante Chrome o Edge y requiere HTTPS o localhost. Si falla, se aborta la escritura. La restauración todavía lee el ZIP completo en memoria; necesita memoria suficiente para el tamaño de la copia.
-- Las sesiones de restauración vencen a las cuatro horas. Si una operación falla, pueden quedar archivos nuevos sin referencia en `sgde-restauraciones/<job-id>/`. No afectan los registros previos, pero ocupan espacio. Revisar y retirar solo objetos que no estén referenciados y pertenezcan a trabajos vencidos; nunca borrar una carpeta completa de restauración sin comprobar referencias.
-- Se conservan también los archivos físicos anteriores a una restauración exitosa para evitar pérdidas. No se eliminan automáticamente. Su retención y eventual limpieza deben administrarse de forma explícita.
-- Las tablas técnicas `sgde_backup_jobs` y `sgde_backup_files` son privadas para el rol de servicio y no forman parte de la copia de datos operativos.
-- La restauración requiere que los UUID de Auth del respaldo existan en el proyecto y que la copia conserve como administrador activo a quien la restaura. Consulta [la guía de seguridad](SEGURIDAD_SUPABASE.md).
-- Para un respaldo de infraestructura completo, mantener también exportaciones de PostgreSQL, código y configuración de despliegue mediante herramientas administrativas. Esta función respalda los datos de los módulos existentes, no sustituye un plan de recuperación del proyecto Supabase.
+Los metadatos de aplicación se restauran con los registros. El módulo conserva en el ZIP los metadatos originales de Storage y vuelve a enviar el tipo MIME, el tiempo de caché y los metadatos personalizados. Supabase controla el propietario, las fechas internas, las versiones y los ETags de nuevos objetos. El módulo escribe archivos mediante la API de Storage. [Esquema de Storage](https://supabase.com/docs/guides/storage/schema/design) · [Opciones de carga](https://supabase.com/docs/reference/javascript/file-buckets-upload).
 
-## Comprobación
+Se aceptan también los respaldos completos anteriores v2 y v3 si coinciden con el esquema vigente. Los ZIP antiguos de biblioteca son parciales y se rechazan. El módulo admite hasta 50 MB por objeto y el ZIP clásico tiene un límite inferior a 4 GB y de hasta 65 534 entradas. La restauración lee el ZIP en memoria. Reserva espacio adicional para la copia temporal de los objetos reemplazados. Si una interrupción deja temporales de un trabajo confirmado o revertido, revisa su identificador en `sgde_backup_jobs` antes de limpiar su prefijo mediante la API de Storage.
 
-`pruebas/validar-respaldo-completo.cjs` prueba la transacción SQL, permisos, referencias, revisiones y reversión ante errores en PGlite. `pruebas/validar-respaldo-frontend.cjs` prueba ZIP organizado, escritura incremental, hashes, restauración y descarte de copias incompletas con Node.js, jsdom y JSZip. `pruebas/validar-respaldo-servidor.cjs` comprueba las rutas de la Edge Function con un cliente Supabase simulado (Node.js 22.16 o superior). Las pruebas locales no sustituyen el ensayo de la Edge Function y la recuperación en un proyecto Supabase separado.
+## Verificación
 
-Comandos desde la raíz, con Node.js instalado:
+Desde la raíz del proyecto:
 
 ```powershell
-npm install --prefix .test-tools --ignore-scripts --no-audit --no-fund
+npm ci --prefix .test-tools --ignore-scripts --no-audit --no-fund
 node pruebas/validar-respaldo-completo.cjs
 node pruebas/validar-respaldo-frontend.cjs
 node --disable-warning=ExperimentalWarning pruebas/validar-respaldo-servidor.cjs
 node pruebas/validar-kardex-actas.cjs
 ```
 
-Validación local realizada: las cuatro suites anteriores pasaron, incluidas más de 1000 filas y cantidades decimales de alta precisión. No se desplegó la función ni se ejecutó una restauración sobre Supabase remoto.
+Las pruebas locales usan PostgreSQL embebido (PGlite), un navegador simulado y un cliente Storage simulado. Verifican los registros y sus relaciones, el ZIP y sus hashes, las rutas originales, los objetos sin referencia y la reversión ante fallos. En Supabase de pruebas, carga un documento y un archivo de repositorio anidado, agrega un objeto sin referencia, descarga y valida la copia, cambia los objetos y los registros, y restaura. Compara UUID, rutas, conteos y SHA-256, y revisa los eventos `BACKUP` y `RESTORE`. Repite interrumpiendo una restauración con un objeto reemplazado y comprueba que **Recuperar restauración pendiente** devuelve los bytes anteriores.

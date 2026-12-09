@@ -14,7 +14,7 @@
     }
     function bloquear(valor) {
         ocupado = valor;
-        ['btn-crear-backup','btn-restaurar-backup'].forEach(id => {
+        ['btn-crear-backup','btn-restaurar-backup','btn-recuperar-backup'].forEach(id => {
             const boton = document.getElementById(id);
             if (boton) boton.disabled = valor;
         });
@@ -26,7 +26,7 @@
         }
         return true;
     }
-    function pedirSecreto(titulo, explicacion, repetir = false) {
+    function pedirSecreto(titulo, explicacion, elegirDestino) {
         return new Promise(resolve => {
             const dialog = document.createElement('dialog');
             dialog.style.cssText = 'width:min(480px,95vw);border:1px solid #666;border-radius:12px;padding:24px';
@@ -35,32 +35,22 @@
             const help = document.createElement('p'); help.textContent = explicacion;
             const label = document.createElement('label'); label.textContent = 'Contraseña';
             const input = document.createElement('input'); input.type = 'password'; input.required = true;
-            input.autocomplete = repetir ? 'new-password' : 'current-password'; input.className = 'form-control mb-3';
+            input.autocomplete = 'current-password'; input.className = 'form-control mb-3';
             label.appendChild(input);
             form.append(heading, help, label);
-            let confirmacion;
-            if (repetir) {
-                input.minLength = 12;
-                const label2 = document.createElement('label'); label2.textContent = 'Repite la contraseña de la copia';
-                confirmacion = document.createElement('input'); confirmacion.type = 'password';
-                confirmacion.autocomplete = 'new-password'; confirmacion.required = true;
-                confirmacion.className = 'form-control mb-3'; label2.appendChild(confirmacion); form.appendChild(label2);
-            }
-            const error = document.createElement('p'); error.setAttribute('role', 'alert');
             const cancelar = document.createElement('button'); cancelar.type = 'button'; cancelar.textContent = 'Cancelar';
             cancelar.className = 'btn btn-secondary mr-2'; cancelar.onclick = () => dialog.close();
             const aceptar = document.createElement('button'); aceptar.type = 'submit'; aceptar.textContent = 'Continuar';
-            aceptar.className = 'btn btn-success'; form.append(error, cancelar, aceptar); dialog.appendChild(form);
+            aceptar.className = 'btn btn-success'; form.append(cancelar, aceptar); dialog.appendChild(form);
             let resultado = null;
             form.addEventListener('submit', e => {
                 e.preventDefault();
-                if (confirmacion && input.value !== confirmacion.value) {
-                    error.textContent = 'Las contraseñas no coinciden.'; return;
-                }
-                resultado = input.value; dialog.close();
+                const inputValue = input.value;
+                resultado = elegirDestino ? elegirDestino().then(handle => ({password: inputValue, handle})) : input.value;
+                dialog.close();
             });
             dialog.addEventListener('close', () => {
-                input.value = ''; if (confirmacion) confirmacion.value = '';
+                input.value = '';
                 dialog.remove(); resolve(resultado);
             }, { once: true });
             document.body.appendChild(dialog); dialog.showModal(); input.focus();
@@ -99,7 +89,7 @@
         } catch (_) { throw new Error('Contraseña de la copia incorrecta o archivo dañado. No se modificó ningún registro.'); }
     }
     function validar(m, zip) {
-        if (!m || m.formato !== 'SGDE_DUAFARMA_COMPLETO' || ![2, 3].includes(m.version) ||
+        if (!m || m.formato !== 'SGDE_DUAFARMA_COMPLETO' || ![2, 3, 4].includes(m.version) ||
             !m.tablas || !Array.isArray(m.esquema) || !Array.isArray(m.archivos) ||
             Object.keys(m.tablas).length !== TABLAS.length || TABLAS.some(t => !Array.isArray(m.tablas[t]))) {
             throw new Error('La copia no contiene los diez conjuntos de registros requeridos.');
@@ -108,9 +98,10 @@
         const entradas = new Set();
         for (const f of m.archivos) {
             const id = `${f.bucket}/${f.path}`;
-            if (!['repositorios','documentos'].includes(f.bucket) || typeof f.path !== 'string' || !f.path ||
+            if (!['repositorios','documentos'].includes(f.bucket) || typeof f.path !== 'string' || f.path.length > 1024 || f.path.startsWith('sgde-backup-interno/') ||
+                /[\\\x00-\x1f]/.test(f.path) || f.path.split('/').some(p => !p || p === '.' || p === '..') ||
                 !(m.version === 2 ? /^archivos\/[0-9]+$/.test(f.zip_path) :
-                    /^(repositorios|documentos)\/(?!.*(?:^|\/)\.{1,2}(?:\/|$))[^\\\x00]+$/.test(f.zip_path)) || !/^[a-f0-9]{64}$/.test(f.sha256) ||
+                    /^(repositorios|documentos|archivos-fisicos)\/(?!.*(?:^|\/)\.{1,2}(?:\/|$))[^\\\x00]+$/.test(f.zip_path)) || !/^[a-f0-9]{64}$/.test(f.sha256) ||
                 !Number.isSafeInteger(f.bytes) || f.bytes < 0 || f.bytes > 50000000 ||
                 rutas.has(id) || entradas.has(f.zip_path) || !zip.file(f.zip_path)) {
                 throw new Error('La lista de archivos está incompleta, duplicada o tiene un formato inválido.');
@@ -174,63 +165,122 @@
         }
         return { archivos, directorios: [...repos.values(), ...rutas.values(), ...categorias.values()] };
     }
+    function elegirZIP(prefijo) {
+        if (!window.showSaveFilePicker) return Promise.reject(new Error('Abre el sistema en Chrome o Edge para guardar el ZIP.'));
+        return window.showSaveFilePicker({
+            suggestedName: `${prefijo}_SGDE_${new Date().toISOString().replace(/[:.]/g, '-')}.zip`,
+            types: [{ description: 'Copia de seguridad ZIP', accept: { 'application/zip': ['.zip'] } }],
+        });
+    }
+    async function guardarZIP(handle, credenciales, preventivo = false) {
+        progreso('Leyendo registros e inventario de Storage…');
+        const snapshot = await api('snapshot', credenciales);
+        const organizacion = organizar(snapshot.tablas);
+        const writer = await handle.createWritable();
+        let cerrado = false;
+        try {
+            const zip = new BackupZip(writer);
+            const archivos = [];
+            const referencias_faltantes = [];
+            for (const directorio of organizacion.directorios) await zip.agregar(`${directorio}/`, new Uint8Array());
+            for (const [i, f] of snapshot.archivos.entries()) {
+                progreso(`Descargando archivo ${i + 1} de ${snapshot.archivos.length}…`);
+                if (preventivo && f.storage_record === null) {
+                    referencias_faltantes.push({ bucket: f.bucket, path: f.path });
+                    continue;
+                }
+                const { data, error } = await supabaseClient.storage.from(f.bucket).download(f.path);
+                if (error || !data) throw new Error(`No se pudo respaldar ${f.bucket}/${f.path}.`);
+                if (data.size > 50000000) throw new Error(`El archivo ${f.path} supera 50 MB.`);
+                const bytes = await data.arrayBuffer();
+                const zip_path = organizacion.archivos.get(`${f.bucket}/${f.path}`) ||
+                    `archivos-fisicos/${f.bucket}/${i}/${segmento(f.path.split('/').at(-1))}`;
+                await zip.agregar(zip_path, bytes);
+                archivos.push({ ...f, zip_path, bytes: bytes.byteLength,
+                    tipo_mime: f.metadata?.mimetype || data.type, sha256: await hash(bytes) });
+            }
+            const tablas_integridad = {};
+            for (const tabla of TABLAS) {
+                const json = JSON.stringify(snapshot.tablas[tabla], null, 2);
+                tablas_integridad[tabla] = { registros: snapshot.tablas[tabla].length,
+                    sha256: await hash(new TextEncoder().encode(json)) };
+                await zip.agregar(`datos/${tabla}.json`, json);
+            }
+            const cantidad_registros = TABLAS.reduce((n, t) => n + tablas_integridad[t].registros, 0);
+            const manifiesto = JSON.stringify({ formato: 'SGDE_DUAFARMA_COMPLETO', version: 4,
+                creado_en: new Date().toISOString(), tablas: snapshot.tablas, esquema: snapshot.esquema,
+                archivos, cantidad_archivos: archivos.length, cantidad_registros, tablas_integridad, referencias_faltantes });
+            await zip.agregar('sgde.json', manifiesto);
+            await zip.agregar('sgde.sha256', await hash(new TextEncoder().encode(manifiesto)));
+            progreso('Comprobando que la información se mantuvo estable…');
+            const final = await api('snapshot', credenciales);
+            if (final.revision !== snapshot.revision) throw new Error('Hubo cambios durante la copia. Vuelve a intentarlo en una ventana de mantenimiento.');
+            await zip.cerrar();
+            cerrado = true;
+            const audit = await api('audit', { ...credenciales, revision: snapshot.revision });
+            progreso(`ZIP guardado: ${cantidad_registros} registros y ${archivos.length} archivos.`);
+            return audit;
+        } finally {
+            if (!cerrado) await writer.abort().catch(() => {});
+        }
+    }
     async function crear() {
         if (ocupado) return;
-        let credenciales;
-        let writer;
         try {
             if (!requisitos()) return;
             bloquear(true);
-            if (!window.showSaveFilePicker) throw new Error('Para crear el ZIP directamente en disco sin saturar la memoria, abre esta página en Chrome o Edge desde una ventana normal.');
-            const handle = await window.showSaveFilePicker({
-                suggestedName: `respaldo_completo_SGDE_${new Date().toISOString().replace(/[:.]/g, '-')}.zip`,
-                types: [{ description: 'Copia de seguridad ZIP', accept: { 'application/zip': ['.zip'] } }],
-            });
-            const password = await pedirSecreto('Autorizar descarga del respaldo', 'Ingresa tu contraseña ACTUAL de administrador para autorizar la descarga. No se cambiará tu contraseña ni se creará una nueva. El ZIP se podrá abrir sin contraseña. Evita cambios de otros usuarios durante la copia.');
-            if (password === null) return;
-            credenciales = { password };
-            progreso('Leyendo registros de todos los módulos…');
-            const snapshot = await api('snapshot', credenciales);
-            const organizacion = organizar(snapshot.tablas);
-            writer = await handle.createWritable();
-            const zip = new BackupZip(writer); const archivos = [];
-            for (const directorio of organizacion.directorios) await zip.agregar(`${directorio}/`, new Uint8Array());
-            for (let i = 0; i < snapshot.archivos.length; i++) {
-                const f = snapshot.archivos[i];
-                progreso(`Descargando archivo ${i+1} de ${snapshot.archivos.length}…`);
-                const { data, error } = await supabaseClient.storage.from(f.bucket).download(f.path);
-                if (error) throw new Error(`No se pudo respaldar ${f.bucket}/${f.path}. No se generó una copia incompleta.`);
-                const bytes = await data.arrayBuffer();
-                if (bytes.byteLength > 50000000) throw new Error('La copia contiene un archivo mayor que el límite de restauración de 50 MB.');
-                const zip_path = organizacion.archivos.get(`${f.bucket}/${f.path}`);
-                if (!zip_path) throw new Error(`No se encontró la carpeta de ${f.bucket}/${f.path}.`);
-                await zip.agregar(zip_path, bytes);
-                archivos.push({ bucket: f.bucket, path: f.path, zip_path, bytes: bytes.byteLength,
-                    tipo_mime: f.metadata?.mimetype || data.type, sha256: await hash(bytes) });
-            }
-            progreso('Comprobando que la información no haya cambiado…');
-            const final = await api('snapshot', credenciales);
-            if (final.revision !== snapshot.revision) throw new Error('Hubo cambios durante la copia. Vuelve a intentarlo sin otros usuarios trabajando.');
-            const manifiesto = { formato: 'SGDE_DUAFARMA_COMPLETO', version: 3, creado_en: new Date().toISOString(),
-                tablas: snapshot.tablas, esquema: snapshot.esquema, archivos };
-            await zip.agregar('sgde.json', JSON.stringify(manifiesto));
-            for (const tabla of TABLAS) await zip.agregar(`datos/${tabla}.json`, JSON.stringify(snapshot.tablas[tabla], null, 2));
-            await zip.agregar('LEEME.txt', 'COPIA DE SEGURIDAD SGDE\r\n\r\nrepositorios/: repositorios y sus carpetas originales.\r\ndocumentos/: documentos organizados por categoría.\r\ndatos/: registros de cada módulo en JSON.\r\nsgde.json: manifiesto requerido para restaurar desde el sistema.\r\n\r\nGuarda el ZIP en un lugar privado. Incluye datos y perfiles del SGDE. Las contraseñas se administran en Supabase Auth.\r\n');
-            progreso('Finalizando el ZIP…');
-            await zip.cerrar(); writer = null;
-            progreso(`ZIP guardado: ${TABLAS.reduce((n,t) => n + snapshot.tablas[t].length,0)} registros y ${archivos.length} archivos organizados por carpetas.`);
-            await registrarAuditoria('BACKUP','sistema',null,`Copia completa ZIP generada: ${archivos.length} archivos`);
+            const handle = await elegirZIP('respaldo_completo');
+            const password = await pedirSecreto('Autorizar descarga del respaldo', 'Ingresa tu contraseña actual de administrador.');
+            if (password !== null) await guardarZIP(handle, { password });
         } catch (error) {
-            if (error.name === 'AbortError') { progreso('Creación de copia cancelada.'); return; }
-            progreso('No se completó la copia de seguridad.'); alert(error.message);
-        } finally {
-            if (writer) await writer.abort().catch(() => {});
-            if (credenciales) credenciales.password = ''; bloquear(false);
+            progreso(error.name === 'AbortError' ? 'Descarga cancelada.' : error.message);
+        } finally { bloquear(false); }
+    }
+    async function validarTablas(m, zip, manifiesto) {
+        if (m?.version !== 4) return;
+        if (m.referencias_faltantes?.length) throw new Error('Este respaldo preventivo documenta archivos que ya faltaban en el origen. Selecciona una copia completa para restaurar.');
+        const checksum = await zip.file('sgde.sha256')?.async('string');
+        if (checksum !== await hash(new TextEncoder().encode(manifiesto)) || m.cantidad_archivos !== m.archivos?.length) {
+            throw new Error('Manifiesto dañado o inventario incompleto.');
         }
+        let total = 0;
+        for (const tabla of TABLAS) {
+            const info = m.tablas_integridad?.[tabla];
+            const json = await zip.file(`datos/${tabla}.json`)?.async('string');
+            if (!json || info?.registros !== m.tablas?.[tabla]?.length ||
+                json !== JSON.stringify(m.tablas[tabla], null, 2) ||
+                info.sha256 !== await hash(new TextEncoder().encode(json))) {
+                throw new Error(`Datos dañados o incompletos en ${tabla}.`);
+            }
+            total += info.registros;
+        }
+        if (m.cantidad_registros !== total) throw new Error('El total de registros no coincide con el manifiesto.');
+    }
+    async function revertir(action, credenciales, sesion) {
+        let respuesta;
+        let paso = 0;
+        do {
+            progreso(`Recuperando el estado anterior de Storage (${paso++} objetos revertidos)…`);
+            respuesta = await api(action, credenciales, sesion);
+        } while (respuesta.pendiente);
+        return respuesta.estado;
+    }
+    async function recuperar() {
+        if (ocupado) return;
+        try {
+            if (!requisitos()) return;
+            bloquear(true);
+            const password = await pedirSecreto('Recuperar restauración pendiente',
+                'Confirma con tu contraseña actual para revertir cualquier restauración pendiente.');
+            if (password === null) return;
+            await revertir('recover', { password });
+            progreso('No quedan restauraciones pendientes.');
+        } catch (error) { progreso(error.message); }
+        finally { bloquear(false); }
     }
     async function restaurar(file) {
         if (ocupado || !file) return;
-        let credenciales;
+        let sesion;
         try {
             if (!requisitos()) return;
             bloquear(true);
@@ -243,47 +293,73 @@
             } else contenido = await file.arrayBuffer();
             progreso('Revisando la copia…');
             const zip = await JSZip.loadAsync(contenido);
+            if (Object.values(zip.files).some(entry => entry.unsafeOriginalName && entry.name !== entry.unsafeOriginalName)) {
+                throw new Error('El ZIP contiene rutas internas inválidas.');
+            }
             const entrada = zip.file('sgde.json');
             if (!entrada) throw new Error('Falta el manifiesto sgde.json.');
-            const m = JSON.parse(await entrada.async('string')); validar(m, zip);
+            const manifiesto = await entrada.async('string');
+            const m = JSON.parse(manifiesto);
+            await validarTablas(m, zip, manifiesto);
+            validar(m, zip);
             // Verificar TODOS los archivos antes de subir o reemplazar nada.
             for (let i=0; i<m.archivos.length; i++) {
                 const f=m.archivos[i]; progreso(`Validando archivo ${i+1} de ${m.archivos.length}…`);
                 const bytes=await zip.file(f.zip_path).async('uint8array');
                 if (bytes.byteLength!==f.bytes || await hash(bytes)!==f.sha256) throw new Error(`Archivo dañado: ${f.path}. No se modificaron los registros.`);
             }
-            const total=TABLAS.reduce((n,t)=>n+m.tablas[t].length,0);
-            if (!confirm(`Se reemplazarán los registros de TODOS los módulos por ${total} registros y ${m.archivos.length} archivos de la copia del ${m.creado_en}.\n\nTambién se restaurarán los perfiles y roles. Después de restaurar, vuelve a entrar con tu correo y contraseña actuales. Crea primero una copia del estado actual y evita cambios de otros usuarios.\n\n¿Continuar con la restauración completa?`)) return;
-            const password = await pedirSecreto('Autorizar restauración completa','Ingresa tu contraseña actual de administrador para continuar.');
-            if (password === null) return;
-            credenciales={password,esquema:m.esquema};
-            const sesion=await api('start',credenciales);
-            const rutas=new Map(); const archivos=[];
-            for(let i=0;i<m.archivos.length;i++) {
-                const f=m.archivos[i]; progreso(`Restaurando y verificando archivo ${i+1} de ${m.archivos.length}…`);
-                const bytes=await zip.file(f.zip_path).async('uint8array');
-                const nuevo=await api('upload',new Blob([bytes],{type:f.tipo_mime||'application/octet-stream'}),sesion,
-                    {'x-file-bucket':f.bucket,'x-file-sha256':f.sha256});
-                rutas.set(`${f.bucket}/${f.path}`,nuevo.path);
-                archivos.push({bucket:nuevo.bucket,path:nuevo.path,sha256:nuevo.sha256,bytes:nuevo.bytes});
+            const total = TABLAS.reduce((n, t) => n + m.tablas[t].length, 0);
+            const autorizacion = await pedirSecreto('Confirmar restauración completa',
+                `Se restaurarán ${total} registros y ${m.archivos.length} archivos. Al continuar, elige dónde guardar el respaldo preventivo e ingresa tu contraseña actual.`,
+                () => elegirZIP('respaldo_preventivo'));
+            if (!autorizacion) return;
+            const { password, handle } = autorizacion;
+            const respaldo = await guardarZIP(handle, { password }, true);
+            sesion = await api('start', { password, ...respaldo, esquema: m.esquema, usuarios: m.tablas.usuarios });
+            const archivos = [];
+            for (const [i, f] of m.archivos.entries()) {
+                progreso(`Restaurando y verificando archivo ${i + 1} de ${m.archivos.length}…`);
+                const bytes = await zip.file(f.zip_path).async('uint8array');
+                const info = { path: f.path, metadata: { mimetype: f.metadata?.mimetype || f.tipo_mime,
+                    cacheControl: f.metadata?.cacheControl }, user_metadata: f.user_metadata };
+                archivos.push(await api('upload', new Blob([bytes]), sesion, {
+                    'x-file-bucket': f.bucket, 'x-file-sha256': f.sha256, 'x-file-info': encodeURIComponent(JSON.stringify(info)),
+                }));
             }
-            for(const [tabla,campo,bucket] of [['documentos','archivo_path','documentos'],['archivos_repositorio','storage_path','repositorios']]) {
-                m.tablas[tabla].forEach(r=>{if(r[campo]!=null) r[campo]=rutas.get(`${bucket}/${r[campo]}`);});
-            }
-            progreso('Restaurando todos los registros en una sola transacción…');
+            progreso('Restaurando todos los registros en una transacción…');
             try {
-                await api('commit',{tablas:m.tablas,esquema:m.esquema,archivos},sesion);
+                await api('commit', { tablas: m.tablas, esquema: m.esquema, archivos }, sesion);
             } catch (error) {
-                // Una respuesta perdida no significa que PostgreSQL no confirmó.
-                throw new Error(`${error.message}\nSi se perdió la conexión durante la confirmación, verifica el resultado con un administrador antes de repetir la restauración. Los archivos previos se conservan.`);
+                if ((await api('status', {}, sesion)).estado !== 'completado') throw error;
             }
+            const completada = sesion;
+            sesion = null;
+            let limpiezaPendiente = false;
+            try {
+                progreso('Eliminando copias temporales de la restauración…');
+                while ((await api('cleanup', {}, completada)).pendiente) { /* siguiente lote */ }
+            } catch (_) { limpiezaPendiente = true; }
+            progreso(`Restauración finalizada: ${total} registros y ${archivos.length} archivos.`);
             await supabaseClient.auth.signOut({ scope: 'local' });
             localStorage.removeItem('sesion_usuario'); sessionStorage.clear();
-            alert('Restauración completa finalizada. Ingresa con un usuario y contraseña contenidos en la copia restaurada.');
+            alert('Restauración completa finalizada. Vuelve a ingresar con tu cuenta actual de Supabase Auth.' +
+                (limpiezaPendiente ? ' Quedó pendiente la limpieza de copias temporales.' : ''));
             window.location.replace('../index.html');
-        } catch(error) {
-            progreso('La restauración no pudo confirmarse. Los archivos anteriores se conservan.'); alert(error.message);
-        } finally { if(credenciales) credenciales.password=''; bloquear(false); }
+        } catch (error) {
+            let detalle = error.name === 'AbortError' ? 'Restauración cancelada.' : error.message;
+            if (sesion) {
+                try {
+                    const estado = await revertir('rollback', {}, sesion);
+                    detalle = estado === 'completado' ? 'La restauración ya estaba confirmada.' :
+                        `${detalle} Se recuperó el estado anterior.`;
+                } catch (recoveryError) {
+                    detalle += ` Recuperación pendiente. Usa «Recuperar restauración pendiente». ${recoveryError.message}`;
+                }
+            }
+            progreso(detalle);
+            if (error.name !== 'AbortError') alert(detalle);
+        } finally { bloquear(false); }
     }
-    window.SGDEBackup = { crear, restaurar };
+    document.getElementById('btn-recuperar-backup')?.addEventListener('click', recuperar);
+    window.SGDEBackup = { crear, restaurar, recuperar };
 })();

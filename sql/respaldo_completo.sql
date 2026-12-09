@@ -23,10 +23,50 @@ alter table public.sgde_backup_files enable row level security;
 revoke all on public.sgde_backup_jobs, public.sgde_backup_files from public, anon, authenticated;
 grant all on public.sgde_backup_jobs, public.sgde_backup_files to service_role;
 
+-- Las filas anteriores conservan su formato para permitir actualizar la migración.
+alter table public.sgde_backup_jobs add column if not exists data_revision text;
+alter table public.sgde_backup_jobs add column if not exists actor_id uuid;
+alter table public.sgde_backup_jobs add column if not exists lease_until timestamptz;
+alter table public.sgde_backup_jobs add column if not exists backup_receipt uuid;
+alter table public.sgde_backup_jobs drop constraint if exists sgde_backup_jobs_estado_check;
+alter table public.sgde_backup_jobs add constraint sgde_backup_jobs_estado_check
+    check (estado in ('preparando','revirtiendo','revertido','completado'));
+create unique index if not exists sgde_backup_one_restore on public.sgde_backup_jobs ((1))
+    where data_revision is not null and estado in ('preparando','revirtiendo');
+alter table public.sgde_backup_files add column if not exists rollback_path text;
+alter table public.sgde_backup_files add column if not exists rollback_metadata jsonb;
+
+create or replace function public.sgde_backup_lease(p_job uuid, p_recover boolean)
+returns boolean language sql security definer set search_path = public, pg_temp as $$
+    with acquired as (
+        update sgde_backup_jobs set lease_until=clock_timestamp()+interval '10 minutes',
+            estado=case when p_recover then 'revirtiendo' else estado end
+        where id=p_job and data_revision is not null
+          and (lease_until is null or lease_until < clock_timestamp())
+          and (case when p_recover then estado in ('preparando','revirtiendo')
+                    else estado='preparando' and expires_at > now() end)
+        returning 1
+    ) select exists(select 1 from acquired)
+$$;
+
+create or replace function public.sgde_backup_check_auth(p_users jsonb,p_actor uuid)
+returns boolean language sql security definer set search_path = public, pg_temp as $$
+    select exists(select 1 from jsonb_array_elements(p_users) u
+        where u->>'auth_user_id'=p_actor::text and u->>'rol'='admin' and u->>'activo'='true')
+    and not exists(select 1 from jsonb_array_elements(p_users) u
+        where u->>'auth_user_id' is not null
+          and not exists(select 1 from auth.users a where a.id::text=u->>'auth_user_id'))
+$$;
+
+revoke all on function public.sgde_backup_lease(uuid,boolean), public.sgde_backup_check_auth(jsonb,uuid)
+    from public, anon, authenticated;
+grant execute on function public.sgde_backup_lease(uuid,boolean), public.sgde_backup_check_auth(jsonb,uuid)
+    to service_role;
+
 create or replace function public.sgde_backup_object_revision(p_bucket text,p_path text)
 returns text language sql security invoker set search_path = public as $$
-    select md5(o.updated_at::text || coalesce(o.metadata::text,'')) from storage.objects o
-    where o.bucket_id=p_bucket and o.name=p_path;
+    select md5(o.updated_at::text || (to_jsonb(o)-'last_accessed_at')::text) from storage.objects o
+    where o.bucket_id=p_bucket and o.name=p_path and to_jsonb(o)->>'archived_at' is null;
 $$;
 revoke all on function public.sgde_backup_object_revision(text,text) from public,anon,authenticated;
 grant execute on function public.sgde_backup_object_revision(text,text) to service_role;
@@ -38,6 +78,7 @@ declare
     v_esquema jsonb;
     v_filas jsonb;
     v_archivos jsonb;
+    v_storage_revision text;
     v_tabla text;
 begin
     -- El bloqueo evita mezclar registros de operaciones concurrentes.
@@ -62,13 +103,22 @@ begin
         'recepciones','recepcion_detalle','kardex_movimientos','documentos',
         'log_auditoria','repositorios','carpetas','archivos_repositorio']);
     select coalesce(jsonb_agg(jsonb_build_object('bucket',f.bucket,'path',f.path,
-        'updated_at',o.updated_at,'metadata',o.metadata) order by f.bucket,f.path),'[]'::jsonb)
+        'updated_at',o.updated_at,'metadata',o.metadata,'user_metadata',to_jsonb(o)->'user_metadata',
+        'storage_record',to_jsonb(o)) order by f.bucket,f.path),'[]'::jsonb)
     into v_archivos from (
-        select 'repositorios'::text bucket, storage_path path from archivos_repositorio
+        select bucket_id bucket,name path from storage.objects
+        where bucket_id in ('repositorios','documentos') and name not like 'sgde-backup-interno/%'
+            and to_jsonb(objects)->>'archived_at' is null
+        union select 'repositorios', storage_path from archivos_repositorio
         union select 'documentos', archivo_path from documentos where archivo_path is not null
-    ) f left join storage.objects o on o.bucket_id=f.bucket and o.name=f.path;
+    ) f left join storage.objects o on o.bucket_id=f.bucket and o.name=f.path
+        and to_jsonb(o)->>'archived_at' is null;
+    select md5(coalesce(string_agg((f - 'storage_record')::text ||
+        (case when jsonb_typeof(f->'storage_record')='object' then (f->'storage_record')-'last_accessed_at' else 'null'::jsonb end)::text, E'\n' order by n),''))
+    into v_storage_revision from jsonb_array_elements(v_archivos) with ordinality x(f,n);
     return jsonb_build_object('tablas',v_tablas,'esquema',v_esquema,'archivos',v_archivos,
-        'revision',md5(v_tablas::text || v_esquema::text || v_archivos::text));
+        'data_revision',md5(v_tablas::text || v_esquema::text),
+        'revision',md5(v_tablas::text || v_esquema::text || v_storage_revision));
 end;
 $$;
 
@@ -77,6 +127,7 @@ create or replace function public.sgde_backup_restore(p_job uuid, p_tablas jsonb
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
     v_job public.sgde_backup_jobs%rowtype;
+    v_preventivo public.log_auditoria%rowtype;
     v_actual jsonb;
     v_tabla text;
     v_trigger record;
@@ -96,7 +147,8 @@ begin
     lock table usuarios, productos, recepciones, recepcion_detalle, kardex_movimientos,
         documentos, log_auditoria, repositorios, carpetas, archivos_repositorio in access exclusive mode;
     v_actual := sgde_backup_snapshot();
-    if v_actual->>'revision' <> v_job.revision then
+    if (v_job.data_revision is null and v_actual->>'revision' <> v_job.revision)
+        or (v_job.data_revision is not null and v_actual->>'data_revision' <> v_job.data_revision) then
         raise exception 'La información cambió mientras se preparaba la restauración. Reinicia sin otros usuarios trabajando';
     end if;
     if p_esquema is distinct from v_actual->'esquema' then
@@ -121,8 +173,15 @@ begin
     ) then
         raise exception 'La copia debe conservar como administrador activo a la cuenta que restaura';
     end if;
+    if v_job.actor_id is not null and not sgde_backup_check_auth(p_tablas->'usuarios',v_job.actor_id) then
+        raise exception 'Faltan cuentas de Supabase Auth requeridas por la copia';
+    end if;
     -- Cada archivo debe haber sido recibido y verificado por el servidor.
     if jsonb_typeof(p_archivos) is distinct from 'array' then raise exception 'Lista de archivos inválida'; end if;
+    if v_job.data_revision is not null and (
+        (select count(*) from sgde_backup_files where job_id=p_job) <> jsonb_array_length(p_archivos)
+        or exists(select 1 from jsonb_array_elements(p_archivos) a group by a->>'bucket',a->>'path' having count(*)>1)
+    ) then raise exception 'El inventario no coincide con el diario de restauración'; end if;
     if exists(select 1 from jsonb_array_elements(p_archivos) a where not exists(
         select 1 from sgde_backup_files f where f.job_id=p_job and f.bucket=a->>'bucket'
         and f.path=a->>'path' and f.sha256=a->>'sha256' and f.bytes=(a->>'bytes')::bigint
@@ -147,6 +206,10 @@ begin
     foreach v_tabla in array v_esperadas loop
         execute format('alter table public.%I disable trigger user',v_tabla);
     end loop;
+    if v_job.backup_receipt is not null then
+        select * into strict v_preventivo from log_auditoria
+        where registro_id=v_job.backup_receipt::text and accion='BACKUP' and usuario=v_job.actor;
+    end if;
     -- TRUNCATE e inserciones forman una sola transacción: un error revierte todo.
     truncate table recepcion_detalle, kardex_movimientos, recepciones, productos,
         archivos_repositorio, carpetas, repositorios, documentos, log_auditoria, usuarios;
@@ -202,9 +265,12 @@ begin
             case v_trigger.estado when 'D' then 'disable' when 'R' then 'enable replica'
             when 'A' then 'enable always' else 'enable' end,v_trigger.nombre);
     end loop;
+    if v_preventivo.id is not null then
+        insert into log_auditoria select (v_preventivo).* on conflict (id) do nothing;
+    end if;
     insert into log_auditoria(usuario,accion,tabla,registro_id,detalle)
     values(v_job.actor,'RESTORE','sistema',p_job::text,
-        format('Restauración completa: %s registros y %s archivos. Las credenciales son las de la copia.',
+        format('Restauración completa: %s registros y %s archivos. Se conservaron las cuentas de Supabase Auth.',
             v_total,jsonb_array_length(p_archivos)));
     update sgde_backup_jobs set estado='completado' where id=p_job;
     return jsonb_build_object('registros',v_total,'archivos',jsonb_array_length(p_archivos));
@@ -214,3 +280,106 @@ revoke all on function public.sgde_backup_snapshot() from public, anon, authenti
 revoke all on function public.sgde_backup_restore(uuid,jsonb,jsonb,jsonb) from public, anon, authenticated;
 grant execute on function public.sgde_backup_snapshot() to service_role;
 grant execute on function public.sgde_backup_restore(uuid,jsonb,jsonb,jsonb) to service_role;
+
+
+create or replace function public.sgde_backup_audit(p_revision text,p_actor text,p_receipt uuid)
+returns text language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_snapshot jsonb;
+begin
+    lock table usuarios, productos, recepciones, recepcion_detalle, kardex_movimientos,
+        documentos, log_auditoria, repositorios, carpetas, archivos_repositorio in share row exclusive mode;
+    v_snapshot := sgde_backup_snapshot();
+    if v_snapshot->>'revision' <> p_revision then
+        raise exception 'Hubo cambios durante la copia; vuelve a descargarla';
+    end if;
+    insert into log_auditoria(usuario,accion,tabla,registro_id,detalle)
+    values(p_actor,'BACKUP','sistema',p_receipt::text,'Copia completa ZIP generada');
+    return sgde_backup_snapshot()->>'revision';
+end;
+$$;
+revoke all on function public.sgde_backup_audit(text,text,uuid) from public,anon,authenticated;
+grant execute on function public.sgde_backup_audit(text,text,uuid) to service_role;
+
+create or replace function public.sgde_backup_start(p_id uuid,p_actor text,p_actor_id uuid,
+    p_token_hash text,p_revision text,p_receipt uuid,p_schema jsonb,p_users jsonb)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare v_snapshot jsonb;
+begin
+    v_snapshot := sgde_backup_snapshot();
+    if v_snapshot->>'revision' is distinct from p_revision or not exists (
+        select 1 from log_auditoria where usuario=p_actor and accion='BACKUP' and tabla='sistema'
+        and registro_id=p_receipt::text and detalle='Copia completa ZIP generada'
+    ) then raise exception 'El respaldo preventivo falta o el estado cambió después de guardarlo'; end if;
+    if v_snapshot->'esquema' is distinct from p_schema then
+        raise exception 'La copia pertenece a otra versión de la base de datos';
+    end if;
+    if jsonb_typeof(p_users) is distinct from 'array' or not sgde_backup_check_auth(p_users,p_actor_id) then
+        raise exception 'Faltan cuentas de Supabase Auth o la copia no conserva al administrador activo';
+    end if;
+    insert into sgde_backup_jobs(id,actor,actor_id,revision,data_revision,token_hash,backup_receipt)
+    values(p_id,p_actor,p_actor_id,p_revision,v_snapshot->>'data_revision',p_token_hash,p_receipt);
+end;
+$$;
+revoke all on function public.sgde_backup_start(uuid,text,uuid,text,text,uuid,jsonb,jsonb) from public,anon,authenticated;
+grant execute on function public.sgde_backup_start(uuid,text,uuid,text,text,uuid,jsonb,jsonb) to service_role;
+
+create or replace function public.sgde_backup_storage_metadata(p_bucket text,p_path text)
+returns jsonb language sql security definer set search_path = public, pg_temp as $$
+    select jsonb_build_object('metadata',o.metadata,'user_metadata',to_jsonb(o)->'user_metadata')
+    from storage.objects o where o.bucket_id=p_bucket and o.name=p_path and to_jsonb(o)->>'archived_at' is null
+$$;
+create or replace function public.sgde_backup_aborted(p_job uuid,p_actor text)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+    update sgde_backup_jobs set estado='revertido' where id=p_job and estado='revirtiendo'
+        and not exists(select 1 from sgde_backup_files where job_id=p_job);
+    if not found then raise exception 'La reversión sigue pendiente'; end if;
+    insert into log_auditoria(usuario,accion,tabla,registro_id,detalle)
+    values(p_actor,'RESTORE','sistema',p_job::text,'Restauración revertida');
+end;
+$$;
+revoke all on function public.sgde_backup_storage_metadata(text,text),public.sgde_backup_aborted(uuid,text)
+    from public,anon,authenticated;
+grant execute on function public.sgde_backup_storage_metadata(text,text),public.sgde_backup_aborted(uuid,text)
+    to service_role;
+
+-- El rol de servicio utiliza el diario. Los clientes de la aplicación no pueden
+-- escribir sobre los objetos en preparación ni acceder a las copias temporales.
+create or replace function public.sgde_backup_write_allowed()
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+    select not exists(select 1 from sgde_backup_jobs where data_revision is not null
+        and estado in ('preparando','revirtiendo'))
+$$;
+revoke all on function public.sgde_backup_write_allowed() from public;
+grant execute on function public.sgde_backup_write_allowed() to anon,authenticated,service_role;
+drop policy if exists sgde_backup_internal on storage.objects;
+create policy sgde_backup_internal on storage.objects as restrictive for all to anon,authenticated
+    using (bucket_id not in ('repositorios','documentos') or name not like 'sgde-backup-interno/%')
+    with check (bucket_id not in ('repositorios','documentos') or name not like 'sgde-backup-interno/%');
+drop policy if exists sgde_backup_storage_read on storage.objects;
+create policy sgde_backup_storage_read on storage.objects as restrictive for select to anon,authenticated
+    using (bucket_id not in ('repositorios','documentos') or (select public.sgde_backup_write_allowed()));
+do $$
+declare t text; op text;
+begin
+    foreach t in array array['usuarios','productos','recepciones','recepcion_detalle','kardex_movimientos',
+        'documentos','log_auditoria','repositorios','carpetas','archivos_repositorio'] loop
+        foreach op in array array['insert','update','delete'] loop
+            execute format('drop policy if exists sgde_backup_%s on public.%I',op,t);
+            execute format('create policy sgde_backup_%s on public.%I as restrictive for %s to anon,authenticated %s',
+                op,t,op,
+                case when op='insert' then 'with check ((select public.sgde_backup_write_allowed()))'
+                     when op='delete' then 'using ((select public.sgde_backup_write_allowed()))'
+                     else 'using ((select public.sgde_backup_write_allowed())) with check ((select public.sgde_backup_write_allowed()))' end);
+        end loop;
+    end loop;
+    foreach op in array array['insert','update','delete'] loop
+        execute format('drop policy if exists sgde_backup_%s on storage.objects',op);
+        execute format('create policy sgde_backup_%s on storage.objects as restrictive for %s to anon,authenticated %s',
+            op,op,
+            case when op='insert' then 'with check (bucket_id not in (''repositorios'',''documentos'') or (select public.sgde_backup_write_allowed()))'
+                 when op='delete' then 'using (bucket_id not in (''repositorios'',''documentos'') or (select public.sgde_backup_write_allowed()))'
+                 else 'using (bucket_id not in (''repositorios'',''documentos'') or (select public.sgde_backup_write_allowed())) with check (bucket_id not in (''repositorios'',''documentos'') or (select public.sgde_backup_write_allowed()))' end);
+    end loop;
+end
+$$;
