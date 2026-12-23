@@ -66,6 +66,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         const codigo = document.getElementById('dc-codigo').value.trim();
         if (!codigo) return alert('Ingresa el código del documento.');
+        const vigenteDesde = document.getElementById('dc-vigencia-desde').value || null;
+        const vigencia = document.getElementById('dc-vigencia').value || null;
+        if (!validarFechasVigencia(vigenteDesde, vigencia)) return;
 
         btn.disabled = true;
         btn.textContent = 'Subiendo...';
@@ -74,7 +77,6 @@ document.addEventListener('DOMContentLoaded', async () => {
             const categoria = document.getElementById('dc-categoria').value;
             const nombre = document.getElementById('dc-nombre').value.trim();
             const version = document.getElementById('dc-version').value.trim();
-            const vigencia = document.getElementById('dc-vigencia').value || null;
 
             // Ruta única dentro del bucket: categoria/nombre-version-timestamp.ext
             const extension = archivo.name.split('.').pop();
@@ -90,6 +92,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             // 2) Guardar la referencia del archivo en la tabla documentos
             const registro = {
                 codigo, categoria, nombre, version,
+                fecha_vigencia_desde: vigenteDesde,
                 fecha_vigencia: vigencia,
                 estado: vigencia && vigencia < hoyLocal() ? 'obsoleto' : 'vigente',
                 archivo_path: rutaSegura,
@@ -138,6 +141,14 @@ function escaparDocumento(valor) {
     return String(valor ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 }
 
+function validarFechasVigencia(desde, hasta) {
+    if (desde && hasta && desde > hasta) {
+        alert('La fecha "Vigente desde" no puede ser posterior a "Vigente hasta".');
+        return false;
+    }
+    return true;
+}
+
 function filtrarDocumentos(documentos, texto, desde, hasta) {
     const normalizar = valor => String(valor ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
     const busqueda = normalizar(texto);
@@ -175,7 +186,9 @@ function renderizarDocumentos() {
         <tr class="${estado === 'obsoleto' ? 'text-muted' : ''}">
             <td>${escaparDocumento(d.codigo || '—')}</td><td>${escaparDocumento(d.categoria)}</td>
             <td>${escaparDocumento(d.nombre)}</td><td>${escaparDocumento(d.version)}</td>
-            <td>${fechaDocumento(d.created_at)}</td><td>${escaparDocumento(d.fecha_vigencia)}</td>
+            <td>${fechaDocumento(d.created_at)}</td>
+            <td>${escaparDocumento(d.fecha_vigencia_desde || '—')}</td>
+            <td>${escaparDocumento(d.fecha_vigencia || '—')}</td>
             <td><span class="badge badge-${estado === 'vigente' ? 'success' : 'secondary'}">${estado}</span></td>
             <td>${enlace}</td>
             ${soloLectura ? '' : `<td class="solo-escritura text-nowrap">
@@ -202,6 +215,7 @@ function abrirEdicionDocumento(doc) {
     document.getElementById('ed-codigo').required = Boolean(doc.codigo);
     document.getElementById('ed-nombre').value = doc.nombre;
     document.getElementById('ed-version').value = doc.version;
+    document.getElementById('ed-vigencia-desde').value = doc.fecha_vigencia_desde || '';
     document.getElementById('ed-vigencia').value = doc.fecha_vigencia || '';
     document.getElementById('ed-archivo').value = '';
     $('#modal-editar-doc').modal('show');
@@ -218,12 +232,17 @@ async function guardarEdicionDocumento(sesion) {
         const categoria = document.getElementById('ed-categoria').value;
         const nombre = document.getElementById('ed-nombre').value.trim();
         const version = document.getElementById('ed-version').value.trim();
+        const vigenteDesde = document.getElementById('ed-vigencia-desde').value || null;
         const vigencia = document.getElementById('ed-vigencia').value || null;
         const nuevoArchivo = document.getElementById('ed-archivo').files[0];
 
         const codigo = document.getElementById('ed-codigo').value.trim();
         if (document.getElementById('ed-codigo').required && !codigo) return alert('Ingresa el código del documento.');
-        const cambios = { codigo: codigo || null, categoria, nombre, version, fecha_vigencia: vigencia };
+        if (!validarFechasVigencia(vigenteDesde, vigencia)) return;
+        const cambios = {
+            codigo: codigo || null, categoria, nombre, version,
+            fecha_vigencia_desde: vigenteDesde, fecha_vigencia: vigencia
+        };
         if (vigencia && vigencia < hoyLocal()) cambios.estado = 'obsoleto';
 
         // Si el usuario seleccionó un archivo nuevo, lo sube y reemplaza el anterior

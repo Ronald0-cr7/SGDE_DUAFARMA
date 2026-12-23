@@ -68,6 +68,13 @@ paso único de configuración en tu proyecto Supabase:
 "Exportar a Excel" genera y descarga un archivo `.xlsx` real del kardex
 del producto seleccionado, usando la librería ExcelJS (sin backend extra).
 
+**Vigencia de documentos:** el formulario permite indicar **Vigente desde** y
+**Vigente hasta**; la fecha inicial no puede ser posterior a la final. En una
+base de datos ya existente, ejecuta una vez
+`sql/migracion_vigencia_documentos.sql` en el SQL Editor de Supabase. Los
+registros anteriores se conservan y quedan sin fecha inicial hasta que se editen.
+Verifica el cambio localmente con `node pruebas/validar-vigencia-documentos.cjs`.
+
 ## Actas multiproducto y formatos Excel
 
 Si la base de datos ya estaba creada antes de esta actualización, ejecuta una vez

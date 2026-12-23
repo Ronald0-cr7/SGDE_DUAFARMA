@@ -89,7 +89,10 @@ create table documentos (
     categoria text not null,          -- MOF, POE, Formato, Proveedor, etc.
     nombre text not null,
     version text not null,
+    fecha_vigencia_desde date,
     fecha_vigencia date,
+    constraint documentos_vigencia_rango_check
+        check (fecha_vigencia_desde is null or fecha_vigencia is null or fecha_vigencia_desde <= fecha_vigencia),
     estado text default 'vigente' check (estado in ('vigente','obsoleto')),
     archivo_path text,                -- ruta del archivo dentro del bucket de Storage
     archivo_nombre text,              -- nombre original del archivo (ej. POE_recepcion.pdf)

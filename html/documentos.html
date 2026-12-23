@@ -88,7 +88,7 @@
     <div class="card-header py-3"><h6 class="m-0 font-weight-bold text-primary">Subir nueva versión de un documento</h6></div>
     <div class="card-body">
         <form id="form-documento" class="row">
-            <div class="col-md-3 mb-3">
+            <div class="col-md-2 mb-3">
                 <label>Categoría</label>
                 <select class="form-control" id="dc-categoria">
                     <option>MOF</option><option>POE</option><option>Formato</option><option>Proveedor</option>
@@ -98,13 +98,17 @@
                 <label for="dc-codigo">Código del documento</label>
                 <input type="text" class="form-control" id="dc-codigo" maxlength="80" required>
             </div>
-            <div class="col-md-3 mb-3">
+            <div class="col-md-2 mb-3">
                 <label for="dc-nombre">Nombre del documento</label>
                 <input type="text" class="form-control" id="dc-nombre" required>
             </div>
             <div class="col-md-2 mb-3">
                 <label for="dc-version">Versión</label>
                 <input type="text" class="form-control" id="dc-version" placeholder="v1.0" required>
+            </div>
+            <div class="col-md-2 mb-3">
+                <label for="dc-vigencia-desde">Vigente desde</label>
+                <input type="date" class="form-control" id="dc-vigencia-desde">
             </div>
             <div class="col-md-2 mb-3">
                 <label>Vigente hasta</label>
@@ -137,7 +141,7 @@
         </form>
         <p class="text-muted" id="dc-filtro-estado" role="status">El rango se aplica a la fecha de registro.</p>
         <table class="table table-bordered" id="tabla-documentos">
-            <thead><tr><th>Código</th><th>Categoría</th><th>Nombre</th><th>Versión</th><th>Fecha de registro</th><th>Vigente hasta</th><th>Estado</th><th>Archivo</th><th class="solo-escritura">Acciones</th></tr></thead>
+            <thead><tr><th>Código</th><th>Categoría</th><th>Nombre</th><th>Versión</th><th>Fecha de registro</th><th>Vigente desde</th><th>Vigente hasta</th><th>Estado</th><th>Archivo</th><th class="solo-escritura">Acciones</th></tr></thead>
             <tbody></tbody>
         </table>
     </div>
@@ -175,6 +179,10 @@
           <div class="form-group">
             <label>Versión</label>
             <input type="text" class="form-control" id="ed-version" required>
+          </div>
+          <div class="form-group">
+            <label for="ed-vigencia-desde">Vigente desde</label>
+            <input type="date" class="form-control" id="ed-vigencia-desde">
           </div>
           <div class="form-group">
             <label>Vigente hasta</label>
