@@ -9,13 +9,32 @@ let FILTRO_KARDEX = { desde:'', hasta:'', texto:'' };
 let ELIMINANDO_KARDEX = false;
 
 function normalizarBusquedaKardex(valor) {
-    return String(valor ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+    return String(valor ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]/g,'');
+}
+
+let versionFiltro = 0;
+async function buscarSalidasKardex({desde,hasta,texto}) {
+    const lotes = new Map();
+    if (!desde && !hasta && !texto) return lotes;
+    for (let inicio=0;;inicio+=500) {
+        const {data,error} = await supabaseClient.from('kardex_movimientos')
+            .select('kardex_lote_id,fecha,fecha_doc,guia_numero,num_doc')
+            .gt('salida',0).order('id').range(inicio,inicio+499);
+        if (error) throw error;
+        for (const m of data) {
+            if (![m.fecha,m.fecha_doc].some(f=>f && (!desde || f>=desde) && (!hasta || f<=hasta))) continue;
+            const coincide = [m.guia_numero,m.num_doc].some(v=>normalizarBusquedaKardex(v).includes(texto));
+            lotes.set(m.kardex_lote_id, coincide || lotes.get(m.kardex_lote_id) || false);
+        }
+        if (data.length<500) return lotes;
+    }
 }
 
 function kardexVisibles() {
-    const { desde, hasta, texto } = FILTRO_KARDEX;
+    const { desde, hasta, texto, salidas } = FILTRO_KARDEX;
     return PRODUCTOS_CACHE.filter(k => {
-        const coincideProducto = [k.nombre, k.codigo].some(valor => normalizarBusquedaKardex(valor).includes(texto));
+        const coincideProducto = [k.nombre, k.codigo, k.lote].some(valor => normalizarBusquedaKardex(valor).includes(texto));
+        if (salidas?.has(k.id) && (coincideProducto || salidas.get(k.id))) return true;
         return k.actas.some(acta => (!desde || acta.fecha >= desde) && (!hasta || acta.fecha <= hasta)
             && (coincideProducto || [acta.guia, acta.id].some(valor => normalizarBusquedaKardex(valor).includes(texto))));
     });
@@ -26,7 +45,12 @@ async function aplicarFiltroFechas(e) {
     const desde=document.getElementById('kx-desde').value;
     const hasta=document.getElementById('kx-hasta').value;
     if(desde && hasta && desde>hasta) return alert('La fecha desde no puede ser posterior a la fecha hasta.');
-    FILTRO_KARDEX={desde,hasta,texto:normalizarBusquedaKardex(document.getElementById('kx-buscar').value)};
+    const filtro={desde,hasta,texto:normalizarBusquedaKardex(document.getElementById('kx-buscar').value)};
+    const version=++versionFiltro;
+    try { filtro.salidas=await buscarSalidasKardex(filtro); }
+    catch(error) { if (version===versionFiltro) manejarErrorSupabase(error); return; }
+    if (version!==versionFiltro) return;
+    FILTRO_KARDEX=filtro;
     await renderSeleccionKardex();
 }
 
@@ -84,6 +108,7 @@ async function leerCatalogoKardex() {
 }
 
 async function cargarSalidasPendientes() {
+    await cargarIngresosAnteriores().catch(error => manejarErrorSupabase(error));
     SALIDAS_PENDIENTES = [];
     for(let desde=0;;desde+=1000) {
         const {data,error}=await supabaseClient.from('kardex_movimientos').select('*')
@@ -142,6 +167,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     catch (error) { manejarErrorSupabase(error, 'No se pudieron cargar los Kardex por lote. Verifica que se haya ejecutado sql/migracion_kardex_por_lote.sql.'); return; }
     sel.innerHTML = PRODUCTOS_CACHE.map(p => `<option value="${p.id}">${escaparKardex(etiquetaKardex(p))}</option>`).join('');
     renderListaKardex();
+    const acta = new URLSearchParams(window.location.search).get('acta');
+    const destino = acta && PRODUCTOS_CACHE.find(k=>k.actas.some(a=>a.id===acta));
+    if (destino) sel.value=destino.id;
+    document.getElementById('kx-ingreso').onclick = () => {
+        if (!sesionPuedeRegistrarSalida()) return;
+        const k = PRODUCTOS_CACHE.find(item => item.id === sel.value);
+        const params = new URLSearchParams();
+        if (k) {
+            params.set('kardex', k.id);
+            params.set('producto', k.producto_id);
+            for (const campo of ['lote','fecha_venc','fabricante','procedencia'])
+                params.set(campo, k[campo] ?? '');
+        }
+        location.href = 'recepcion.html?' + params;
+    };
     sel.addEventListener('change', cargarKardex);
     document.querySelector('#tabla-lista-kardex tbody').addEventListener('click', descargarKardexDeLista);
     document.querySelector('#tabla-kardex tbody').addEventListener('click', manejarAccionKardex);
@@ -184,12 +224,20 @@ function renderListaKardex() {
             <small>${escaparKardex(datosLoteKardex(producto))}</small></td>
         <td>${escaparKardex(actasKardex(producto))}</td>
         <td><strong>${Number(producto.stock || 0)}</strong>${Number(producto.salidas_pendientes)>0 ? ' <span class="text-danger">Pendiente de asignación</span>' : ''}</td>
-        <td><button type="button" class="btn btn-success btn-sm descargar-kardex-producto" data-id="${producto.id}">
+        <td><button type="button" class="btn btn-outline-primary btn-sm ver-kardex" data-id="${producto.id}">Ver movimientos</button>
+        <button type="button" class="btn btn-success btn-sm descargar-kardex-producto" data-id="${producto.id}">
             <i class="fas fa-file-excel"></i> Descargar Kardex
         </button></td></tr>`).join('');
 }
 
 async function descargarKardexDeLista(e) {
+    const ver = e.target.closest('.ver-kardex');
+    if (ver) {
+        document.getElementById('kx-producto').value = ver.dataset.id;
+        await cargarKardex();
+        document.getElementById('kx-producto').scrollIntoView?.({block:'center'});
+        return;
+    }
     const boton = e.target.closest('.descargar-kardex-producto');
     if (!boton) return;
     const producto = PRODUCTOS_CACHE.find(p => p.id === boton.dataset.id);
@@ -234,25 +282,84 @@ async function cargarKardex() {
         <td>${escaparKardex(m.fecha)}</td><td>${escaparKardex(m.guia_numero)}</td><td>${escaparKardex([m.tipo_doc, m.num_doc].filter(Boolean).join(' · '))}</td><td>${escaparKardex(m.proveedor_cliente)}</td>
         <td>${escaparKardex(m.lote)}</td><td>${escaparKardex(m.fecha_venc)}</td><td>${m.ingreso || 0}</td><td>${m.salida || 0}</td>
         <td><strong>${m.saldo || 0}</strong></td><td>${escaparKardex(m.observaciones)}</td>
-        <td class="text-nowrap">${!puedeEditar ? '<span class="text-muted">Solo lectura</span>' : (m.recepcion_id && Number(m.ingreso)>0) ? '<span class="text-muted" title="Movimiento generado por un acta">Acta vinculada</span>' : `
-            <button type="button" class="btn btn-sm btn-outline-primary editar-movimiento" data-id="${m.id}" title="Editar movimiento" aria-label="Editar movimiento"><i class="fas fa-pen"></i></button>
-            <button type="button" class="btn btn-sm btn-outline-danger eliminar-movimiento" data-id="${m.id}" title="Eliminar movimiento" aria-label="Eliminar movimiento"><i class="fas fa-trash"></i></button>`}</td></tr>`).join('');
+        <td class="text-nowrap">${!puedeEditar ? '<span class="text-muted">Solo lectura</span>' : Number(m.ingreso)>0 ? botonIngreso(m) : `
+            <button type="button" class="btn btn-sm btn-outline-primary editar-movimiento" data-id="${m.id}" >Editar salida</button>
+            <button type="button" class="btn btn-sm btn-outline-danger eliminar-movimiento" data-id="${m.id}" >Eliminar salida</button>`}</td></tr>`).join('');
 }
 
-async function manejarAccionKardex(e) {
+function botonIngreso(m) {
+    return `<button type="button" class="btn btn-sm btn-outline-primary editar-movimiento" data-id="${m.id}">Editar ingreso</button>
+        <button type="button" class="btn btn-sm btn-outline-danger eliminar-ingreso" data-id="${m.id}">Eliminar ingreso</button>`;
+}
+
+async function cargarIngresosAnteriores() {
+    const panel = document.getElementById('ingresos-anteriores');
+    panel.classList.add('d-none');
+    if (JSON.parse(localStorage.getItem('sesion_usuario') || 'null')?.rol === 'auxiliar') return;
+    const filas = [];
+    for (let desde=0;;desde+=1000) {
+        const {data,error} = await supabaseClient.from('kardex_movimientos')
+            .select('id,producto_id,fecha,guia_numero,lote,ingreso,productos(codigo,nombre)')
+            .is('recepcion_id',null).gt('ingreso',0).order('id').range(desde,desde+999);
+        if (error) throw error;
+        filas.push(...data);
+        if (data.length < 1000) break;
+    }
+    panel.querySelector('tbody').innerHTML = filas.map(m => {
+        const nombre = m.productos ? m.productos.codigo + ' · ' + m.productos.nombre : m.producto_id;
+        return '<tr>' + [nombre,m.fecha,m.guia_numero,m.lote,m.ingreso].map(v =>
+            `<td>${escaparKardex(v)}</td>`).join('') + `<td>${botonIngreso(m)}</td></tr>`;
+    }).join('');
+    panel.onclick = e => manejarAccionKardex(e, filas);
+    panel.classList.toggle('d-none', !filas.length);
+}
+
+let movimientoEnEdicion;
+async function manejarAccionKardex(e, filas = KARDEX_ACTUAL) {
+    const ingreso = e.target.closest('.eliminar-ingreso');
+    if (ingreso) {
+        const m = filas.find(f => f.id === ingreso.dataset.id);
+        if (!m || ELIMINANDO_KARDEX) return;
+        const aviso = m.recepcion_id ? 'Se quitará la línea del acta y se eliminará el acta si queda vacía.' : 'Este ingreso no tiene acta vinculada.';
+        if (!confirm(`¿Eliminar el ingreso de ${m.ingreso} unidades del lote ${m.lote || 'sin lote'}, guía ${m.guia_numero || 'sin guía'}, fecha ${m.fecha}? ${aviso} Se recalculará el stock.`)) return;
+        ingreso.disabled = ELIMINANDO_KARDEX = true;
+        try {
+            const {error} = await supabaseClient.rpc('eliminar_ingreso_kardex', {
+                p_id:m.id, p_cantidad:m.ingreso, p_acta:m.recepcion_id ?? null
+            });
+            if (error) throw error;
+            try { await refrescarKardex(); }
+            catch { alert('Ingreso eliminado. Recarga la página para actualizar los saldos.'); }
+        } catch (error) {
+            manejarErrorSupabase(error, error.code === 'PGRST202' ? 'Aplica sql/migracion_mejoras_26122026.sql en Supabase.' : error.message);
+        } finally {
+            ingreso.disabled = ELIMINANDO_KARDEX = false;
+            document.getElementById('kx-eliminar').disabled = !document.getElementById('kx-producto').value;
+        }
+        return;
+    }
     if (JSON.parse(localStorage.getItem('sesion_usuario') || 'null')?.rol === 'auxiliar') return;
     const boton = e.target.closest('.editar-movimiento, .eliminar-movimiento');
     if (!boton) return;
-    const movimiento = KARDEX_ACTUAL.find(m => m.id === boton.dataset.id);
-    if (!movimiento || Number(movimiento.ingreso)>0) return;
+    const movimiento = filas.find(m => m.id === boton.dataset.id);
+    if (!movimiento || !sesionPuedeRegistrarSalida()) return;
     if (boton.classList.contains('editar-movimiento')) {
+        movimientoEnEdicion = movimiento;
+        const entrada = Number(movimiento.ingreso)>0;
+        document.querySelector('#modal-movimiento .modal-title').textContent = entrada ? 'Editar ingreso' : 'Editar salida';
+        document.getElementById('km-aviso').textContent = entrada
+            ? 'Puedes corregir la cantidad recibida. Los datos de la guía se editan desde Recepción.'
+            : 'Corrige la cantidad y los datos de la salida.';
+        document.querySelector('label[for="km-guia"]').textContent = movimiento.tipo_doc || 'Guía';
         for (const [campo, valor] of Object.entries({
-            id: movimiento.id, fecha: movimiento.fecha, guia: movimiento.guia_numero,
+            id: movimiento.id, fecha: movimiento.fecha, guia: movimiento.num_doc || movimiento.guia_numero,
             proveedor: movimiento.proveedor_cliente, lote: movimiento.lote,
             vencimiento: movimiento.fecha_venc, ingreso: movimiento.ingreso ?? 0,
             salida: movimiento.salida ?? 0, observaciones: movimiento.observaciones
         })) document.getElementById(`km-${campo}`).value = valor ?? '';
-        document.getElementById('km-ingreso').readOnly = true;
+        for (const campo of ['fecha','guia','proveedor','observaciones','salida'])
+            document.getElementById('km-'+campo).readOnly = entrada;
+        document.getElementById('km-ingreso').readOnly = !entrada;
         $('#modal-movimiento').modal('show');
         return;
     }
@@ -276,10 +383,25 @@ async function guardarMovimientoKardex(e) {
     const form = e.currentTarget;
     const boton = form.querySelector('[type="submit"]');
     const id = document.getElementById('km-id').value;
-    const anterior = KARDEX_ACTUAL.find(m => m.id === id);
-    if (!anterior || Number(anterior.ingreso)>0) return;
+    const anterior = movimientoEnEdicion;
+    if (!anterior || anterior.id !== id) return;
     const ingreso = Number(document.getElementById('km-ingreso').value);
     const salida = Number(document.getElementById('km-salida').value);
+    if (Number(anterior.ingreso)>0) {
+        if (!Number.isSafeInteger(ingreso) || ingreso<1) return alert('Ingresa una cantidad entera positiva.');
+        boton.disabled=true;
+        try {
+            const {error}=await supabaseClient.rpc('corregir_ingreso_kardex',{
+                p_id:id, p_cantidad:anterior.ingreso, p_acta:anterior.recepcion_id ?? null, p_nueva:ingreso
+            });
+            if (error) throw error;
+            $('#modal-movimiento').modal('hide');
+            await refrescarKardex();
+        } catch(error) {
+            manejarErrorSupabase(error,error.code==='PGRST202' ? 'Actualiza la migración de mejoras del 26/12/2026 en Supabase.' : error.message);
+        } finally { boton.disabled=false; }
+        return;
+    }
     if (ingreso !== 0 || !Number.isSafeInteger(salida) || salida < 1) {
         alert('La cantidad retirada debe ser un número entero mayor que cero.'); return;
     }
@@ -290,6 +412,11 @@ async function guardarMovimientoKardex(e) {
         ingreso, salida,
         observaciones: document.getElementById('km-observaciones').value.trim()
     };
+    if (anterior.tipo_doc) {
+        registro.num_doc = registro.guia_numero;
+        registro.guia_numero = null;
+        registro.fecha_doc = registro.fecha;
+    }
     boton.disabled = true;
     try {
         const { data, error } = await supabaseClient.from('kardex_movimientos').update(registro)
@@ -306,6 +433,8 @@ async function guardarMovimientoKardex(e) {
 
 async function refrescarKardex() {
     PRODUCTOS_CACHE = await leerCatalogoKardex();
+    const filtro=FILTRO_KARDEX;
+    filtro.salidas=await buscarSalidasKardex(filtro);
     await renderSeleccionKardex();
     await cargarSalidasPendientes();
 }

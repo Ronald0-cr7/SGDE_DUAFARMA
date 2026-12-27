@@ -43,7 +43,7 @@
             <li class="nav-item  ">
                 <a class="nav-link" href="documentos.html">
                     <i class="fas fa-fw fa-folder-open"></i>
-                    <span>Documentos (MOF / POE)</span></a>
+                    <span>Documentos (MAN / POE)</span></a>
             </li>
             <li class="nav-item  ">
                 <a class="nav-link" href="repositorios.html">
@@ -88,7 +88,7 @@
         <form id="kx-filtro-fechas" class="form-row align-items-end mb-3">
             <div class="col-md-2 form-group"><label for="kx-desde">Fecha de inicio</label><input type="date" id="kx-desde" class="form-control"></div>
             <div class="col-md-2 form-group"><label for="kx-hasta">Fecha final</label><input type="date" id="kx-hasta" class="form-control"></div>
-            <div class="col-md-5 form-group"><label for="kx-buscar">Producto o acta de origen</label><input type="search" id="kx-buscar" class="form-control"></div>
+            <div class="col-md-5 form-group"><label for="kx-buscar">Producto, lote, guía o factura</label><input type="search" id="kx-buscar" class="form-control"></div>
             <div class="col-md-3 form-group"><button type="submit" class="btn btn-info">Filtrar</button> <button type="button" id="kx-limpiar-fechas" class="btn btn-outline-secondary">Mostrar todos</button></div>
         </form>
         <p id="kx-filtro-estado" role="status" class="text-muted"></p>
@@ -97,6 +97,7 @@
                 <label for="kx-producto">Selecciona el Kardex del producto y lote</label>
                 <select class="form-control mb-3" id="kx-producto" style="min-width:340px;"></select>
             </div>
+            <button type="button" class="btn btn-success mb-3 solo-escritura" id="kx-ingreso"><i class="fas fa-plus"></i> Registrar ingreso</button>
             <button type="button" class="btn btn-primary mb-3 solo-escritura" id="kx-registrar-salida"><i class="fas fa-truck"></i> Registrar Salida</button>
             <button type="button" class="btn btn-outline-danger mb-3 solo-escritura" id="kx-eliminar"><i class="fas fa-trash"></i> Eliminar Kardex</button>
             <button class="btn btn-success mb-3" onclick="exportarKardexExcel()"><i class="fas fa-file-excel"></i> Exportar a Excel</button>
@@ -117,6 +118,13 @@
     </div>
 </div>
 
+<div id="ingresos-anteriores" class="card border-warning mb-4 solo-escritura d-none">
+    <div class="card-body"><h5>Ingresos sin acta vinculada</h5>
+    <p>Verifica la guía y el lote antes de eliminar. Un ingreso antiguo sin vínculo puede ser válido.</p>
+    <div class="table-responsive"><table class="table table-bordered">
+    <thead><tr><th>Producto</th><th>Fecha</th><th>Guía</th><th>Lote</th><th>Ingreso</th><th>Acción</th></tr></thead>
+    <tbody></tbody></table></div></div>
+</div>
 <div id="salidas-pendientes" class="card border-warning mb-4 d-none">
     <div class="card-body">
         <h5>Salidas anteriores pendientes de asignar</h5>
@@ -166,11 +174,12 @@
         <div class="modal-header"><h5 class="modal-title">Editar movimiento de Kardex</h5><button type="button" class="close" data-dismiss="modal"><span>&times;</span></button></div>
         <div class="modal-body">
             <input type="hidden" id="km-id">
+            <p id="km-aviso" class="text-muted"></p>
             <div class="form-group"><label for="km-fecha">Fecha *</label><input type="date" class="form-control" id="km-fecha" required></div>
             <div class="form-group"><label for="km-guia">Guía</label><input class="form-control" id="km-guia"></div>
             <div class="form-group"><label for="km-proveedor">Proveedor / cliente</label><input class="form-control" id="km-proveedor"></div>
             <div class="form-row"><div class="form-group col-6"><label for="km-lote">Lote</label><input class="form-control" id="km-lote" readonly></div><div class="form-group col-6"><label for="km-vencimiento">Vencimiento</label><input type="date" class="form-control" id="km-vencimiento" readonly></div></div>
-            <div class="form-row"><div class="form-group col-6"><label for="km-ingreso">Ingreso</label><input type="number" class="form-control" id="km-ingreso" readonly></div><div class="form-group col-6"><label for="km-salida">Salida *</label><input type="number" min="1" step="1" class="form-control" id="km-salida" required></div></div>
+            <div class="form-row"><div class="form-group col-6"><label for="km-ingreso">Ingreso</label><input type="number" class="form-control" id="km-ingreso" min="1" step="1" required></div><div class="form-group col-6"><label for="km-salida">Salida</label><input type="number" min="1" step="1" class="form-control" id="km-salida" required></div></div>
             <div class="form-group"><label for="km-observaciones">Observaciones</label><textarea class="form-control" id="km-observaciones"></textarea></div>
         </div>
         <div class="modal-footer"><button type="button" class="btn btn-secondary" data-dismiss="modal">Cancelar</button><button type="submit" class="btn btn-primary">Guardar cambios</button></div>
@@ -181,7 +190,7 @@
     <div class="card-header py-3"><h6 class="m-0 font-weight-bold text-primary">Kardex por producto y lote</h6></div>
     <div class="card-body table-responsive">
         <table class="table table-bordered table-hover" id="tabla-lista-kardex">
-            <thead><tr><th>Código</th><th>Producto</th><th>Lote y vencimiento</th><th>Actas de origen</th><th>Saldo del Kardex</th><th>Descargar</th></tr></thead>
+            <thead><tr><th>Código</th><th>Producto</th><th>Lote y vencimiento</th><th>Actas de origen</th><th>Saldo del Kardex</th><th>Acciones</th></tr></thead>
             <tbody></tbody>
         </table>
     </div>
@@ -207,6 +216,6 @@
 <script src="../js/rol_guard.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script src="../js/exportacionExcel.js?v=responsables"></script>
-<script src="../js/kardex.js?v=responsables"></script>
+<script src="../js/kardex.js?v=20261227-3"></script>
 </body>
 </html>

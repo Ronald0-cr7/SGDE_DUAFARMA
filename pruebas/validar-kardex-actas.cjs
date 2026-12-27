@@ -96,7 +96,7 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
         from(tabla){
             assert.ok(['kardex_por_lote','kardex_movimientos'].includes(tabla));
             let filtros=[],params=[],limite='';
-            const q={select(){return q;},order(){return q;},eq(k,v){assert.ok(['id','producto_id','recepcion_id','kardex_lote_id'].includes(k));params.push(v);filtros.push(`${k}=$${params.length}`);return q;},is(k,v){assert.equal(k,'recepcion_id');assert.equal(v,null);filtros.push('recepcion_id is null');return q;},gt(k,v){assert.equal(k,'salida');params.push(v);filtros.push(`salida>$${params.length}`);return q;},range(a,b){limite=` limit ${b-a+1} offset ${a}`;return q;},then(ok,fail){return db.query(`select * from ${tabla}${filtros.length?' where '+filtros.join(' and '):''} order by ${tabla==='kardex_por_lote'?'id':'created_at,id'}${limite}`,params).then(r=>({data:r.rows.map(normalize)})).then(ok,fail);}};
+            const q={select(){return q;},order(){return q;},eq(k,v){assert.ok(['id','producto_id','recepcion_id','kardex_lote_id'].includes(k));params.push(v);filtros.push(`${k}=$${params.length}`);return q;},is(k,v){assert.equal(k,'recepcion_id');assert.equal(v,null);filtros.push('recepcion_id is null');return q;},gt(k,v){assert.ok(['salida','ingreso'].includes(k));params.push(v);filtros.push(`${k}>$${params.length}`);return q;},range(a,b){limite=` limit ${b-a+1} offset ${a}`;return q;},then(ok,fail){return db.query(`select * from ${tabla}${filtros.length?' where '+filtros.join(' and '):''} order by ${tabla==='kardex_por_lote'?'id':'created_at,id'}${limite}`,params).then(r=>({data:r.rows.map(normalize)})).then(ok,fail);}};
             return q;
         },
         async rpc(nombre,args){try{
@@ -137,8 +137,14 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
     w.document.getElementById('kx-hasta').value='2026-09-26';
     await w.aplicarFiltroFechas();
     assert.equal(w.document.querySelectorAll('#kx-producto option').length,2);
-    w.document.getElementById('kx-desde').value='2026-09-27';
-    w.document.getElementById('kx-hasta').value='2026-09-28';
+    w.document.getElementById('kx-buscar').value='a ui';
+    w.document.getElementById('kx-desde').value=normalize(factura).fecha_doc;
+    w.document.getElementById('kx-hasta').value=normalize(factura).fecha_doc;
+    await w.aplicarFiltroFechas();
+    assert.deepEqual([...w.document.getElementById('kx-producto').options].map(o=>o.value),[loteA]);
+    w.document.getElementById('kx-buscar').value='';
+    w.document.getElementById('kx-desde').value='2090-09-27';
+    w.document.getElementById('kx-hasta').value='2090-09-28';
     await w.aplicarFiltroFechas();
     assert.equal(w.document.querySelectorAll('#tabla-lista-kardex tbody tr').length,0);
     assert.equal(w.document.getElementById('kx-producto').value,'');
@@ -271,10 +277,25 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
     const consolidado=await w.leerMovimientosKardex(loteA);
     assert.ok(consolidado.some(m=>m.recepcion_id===a));
     assert.ok(consolidado.some(m=>m.recepcion_id===nuevaActa && Number(m.saldo)===125));
+    assert.ok(consolidado.some(m=>Number(m.salida)>0));
+    assert.ok(consolidado.some(m=>Number(m.ingreso)>0));
+    for(const accion of ['editar-movimiento','eliminar-movimiento','eliminar-ingreso'])
+        assert.ok(w.document.querySelector('#tabla-kardex .'+accion),accion);
+    for (const entrada of [true,false]) {
+        const fila=w.document.querySelector(entrada ? '#tabla-kardex .eliminar-ingreso' : '#tabla-kardex .eliminar-movimiento').closest('tr');
+        await w.manejarAccionKardex({target:fila.querySelector('.editar-movimiento')});
+        assert.equal(w.document.getElementById('km-ingreso').readOnly,!entrada);
+        assert.equal(w.document.getElementById('km-salida').readOnly,entrada);
+        assert.ok(w.document.getElementById('form-movimiento').checkValidity());
+    }
     const ficha=await grupo(loteA);
     await w.SGDEExcel.exportarKardexPlantilla({...ficha.producto,...ficha},consolidado);
     const libroLote=new ExcelJS.Workbook();await libroLote.xlsx.load(Buffer.from(await archivo.arrayBuffer()));
     const hojaLote=libroLote.getWorksheet('KARDEX');
+    consolidado.forEach((m,i)=>{
+        for(const [col,campo] of [['I','ingreso'],['J','salida'],['K','saldo']])
+            assert.equal(hojaLote.getCell(col+(11+i)).value,Number(m[campo]));
+    });
     assert.match(hojaLote.getCell('A4').value,/ACTAS DE ORIGEN: 2/);
     assert.equal(hojaLote.getCell(`F${11+consolidado.length}`).value,'STOCK: 10');
     console.log('OK Kardex por lote: actas de distintas fechas, saldo consolidado, búsqueda y Excel.');
@@ -292,5 +313,62 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
     assert.equal(hojaActa.pageSetup.fitToWidth,1);
     assert.equal(hojaActa.pageSetup.fitToHeight,0);
     assert.equal(hojaActa.pageSetup.printTitlesRow,'2:8');
+    await db.exec(`insert into auth.users values(gen_random_uuid());
+        create function auth.uid() returns uuid language sql as $$select id from auth.users limit 1$$;
+        update usuarios set auth_user_id=auth.uid() where username='admin';`);
+    await db.exec(sql('migracion_mejoras_26122026.sql'));
+    const inicial=await total();
+    const modificado=[{...detalle(23)[0],fabricante:'Laboratorio Z',procedencia:'Chile',lote:'Z99'}];
+    const crearZ=async guia=>(await db.query('select registrar_recepcion_completa($1,$2) id',
+        [JSON.stringify(cabecera(guia)),JSON.stringify(modificado)])).rows[0].id;
+    const z1=await crearZ('Z-1'), z2=await crearZ('Z-2');
+    const mov=(await db.query('select * from kardex_movimientos where recepcion_id=$1',[z1])).rows[0];
+    assert.equal(mov.kardex_identidad.fabricante,'Laboratorio Z');
+    assert.equal(mov.kardex_identidad.procedencia,'Chile');
+    await assert.rejects(db.query('select eliminar_ingreso_kardex($1,24,$2)',[mov.id,z1]),/cambi/);
+    await db.query('select eliminar_ingreso_kardex($1,23,$2)',[mov.id,z1]);
+    assert.equal(await total(),inicial+23);
+    assert.equal(Number((await grupo(await claveLote(z2))).stock),23);
+    const entradaZ=(await db.query('select id from kardex_movimientos where recepcion_id=$1',[z2])).rows[0];
+    const salidaZ=randomUUID();
+    await salida({...registro(z2,10),lote:'Z99'},salidaZ);
+    await assert.rejects(db.query('select eliminar_ingreso_kardex($1,23,$2)',[entradaZ.id,z2]),/último ingreso/);
+    // Simular filas históricas anteriores al requisito de acta en la base local.
+    const antiguo=randomUUID(), pendienteZ=randomUUID();
+    await db.exec('begin; set local session_replication_role=replica');
+    await db.query(`insert into kardex_movimientos(id,producto_id,lote,ingreso,salida)
+        values ($1,$3,'H0926003',1000,0),($2,$3,'H0926003',0,5)`,[antiguo,pendienteZ,p.id]);
+    await db.exec('commit');
+    await assert.rejects(db.query('select eliminar_ingreso_kardex($1,1000,null)',[antiguo]),/salida sin acta/);
+    await db.query('delete from kardex_movimientos where id=$1',[pendienteZ]);
+    await db.query('select eliminar_ingreso_kardex($1,1000,null)',[antiguo]);
+    assert.equal(await total(),inicial+13);
+    assert.equal(Number((await grupo(await claveLote(z2))).stock),13);
+    console.log('OK ingreso sin acta: protege la salida pendiente y conserva salidas de otros lotes.');
+    const corregir=n=>db.query('select corregir_ingreso_kardex($1,23,$2,$3)',[entradaZ.id,z2,n]);
+    await assert.rejects(corregir(5),/negativo/);
+    await corregir(32);
+    assert.equal(await total(),inicial+22);
+    assert.equal(Number((await db.query('select cant_recibida from recepcion_detalle where recepcion_id=$1',[z2])).rows[0].cant_recibida),32);
+    await db.query('update kardex_movimientos set salida=12 where id=$1',[salidaZ]);
+    assert.equal(await total(),inicial+20);
+    await db.query('delete from kardex_movimientos where id=$1',[salidaZ]);
+    await db.query('select eliminar_acta_completa($1)',[z2]);
+    assert.equal(await total(),inicial);
+    const z3=await crearZ('Z-3'), z4=await crearZ('Z-4'), z5=await crearZ('Z-5');
+    const retiroZ=randomUUID();
+    await salida({...registro(z3,15),lote:'Z99'},retiroZ);
+    const borrarZ=id=>db.query('select eliminar_acta_completa($1)',[id]);
+    await borrarZ(z5);
+    assert.equal(await total(),inicial+31);
+    await borrarZ(z3);
+    assert.equal(await total(),inicial+8);
+    const leerRetiro=async()=> (await db.query('select * from kardex_movimientos where id=$1',[retiroZ])).rows[0];
+    assert.equal((await leerRetiro()).recepcion_id,z4);
+    assert.equal(Number((await leerRetiro()).saldo),8);
+    await assert.rejects(borrarZ(z4),/faltarían 15/);
+    assert.equal(await total(),inicial+8);
+    assert.equal(Number((await leerRetiro()).salida),15);
+    console.log('OK eliminar acta con salidas compartidas, reasignación y reversión por faltante.');
     w.close();await db.close();
 })().catch(e=>{console.error(e);process.exit(1);});

@@ -43,7 +43,7 @@
             <li class="nav-item  ">
                 <a class="nav-link" href="documentos.html">
                     <i class="fas fa-fw fa-folder-open"></i>
-                    <span>Documentos (MOF / POE)</span></a>
+                    <span>Documentos (MAN / POE)</span></a>
             </li>
             <li class="nav-item  ">
                 <a class="nav-link" href="repositorios.html">
@@ -125,19 +125,29 @@
 </div>
 
 <div class="card shadow mb-4">
-    <div class="card-header py-3"><h6 class="m-0 font-weight-bold text-primary">Actas registradas recientemente</h6></div>
+    <div class="card-header py-3"><h6 class="m-0 font-weight-bold text-primary">Historial de actas</h6></div>
     <div class="card-body table-responsive">
-        <form id="form-buscar-actas" class="form-inline mb-3">
-            <label for="buscar-acta-guia" class="mr-2">N° Guía / Factura</label>
-            <input type="search" id="buscar-acta-guia" class="form-control mr-3">
-            <label for="buscar-acta-fecha" class="mr-2">Fecha de recepción</label>
-            <input type="date" id="buscar-acta-fecha" class="form-control mr-3">
-            <button type="submit" class="btn btn-primary">Buscar</button>
+        <form id="form-buscar-actas" class="form-row align-items-end">
+            <div class="col-lg-3 form-group"><label for="buscar-acta-guia">N.º de guía o factura</label>
+                <input type="search" id="buscar-acta-guia" class="form-control" placeholder="Número completo o parcial"></div>
+            <div class="col-lg-2 form-group"><label for="buscar-acta-tipo">Buscar por</label>
+                <select class="form-control" id="buscar-acta-tipo"><option value="fecha">Fecha de recepción</option><option value="created_at">Fecha de registro</option></select></div>
+            <div class="col-lg-2 form-group"><label for="buscar-acta-fecha">Día o inicio</label>
+                <input type="date" id="buscar-acta-fecha" class="form-control"></div>
+            <div class="col-lg-2 form-group"><label for="buscar-acta-hasta">Hasta (opcional)</label>
+                <input type="date" id="buscar-acta-hasta" class="form-control"></div>
+            <div class="col-lg-3 form-group"><button type="submit" class="btn btn-primary">Buscar</button>
+                <button type="button" id="limpiar-actas" class="btn btn-outline-secondary">Limpiar filtros</button></div>
         </form>
+        <p class="small">Para buscar un solo día, deja «Hasta» vacío. Si escribes un número y una fecha, deben coincidir ambos.</p>
+        <p id="estado-actas" role="status"></p>
+        <div class="table-responsive">
         <table class="table table-bordered" id="tabla-recepciones">
-            <thead><tr><th>Fecha</th><th>Guía</th><th>Proveedor</th><th>Tipo</th><th>Productos</th><th>Registrado por</th><th>Acciones</th></tr></thead>
+            <thead><tr><th>Recepción</th><th>Registro</th><th>Guía / Factura</th><th>Proveedor</th><th>Tipo</th><th>Productos</th><th>Registrado por</th><th>Acciones</th></tr></thead>
             <tbody></tbody>
         </table>
+        </div>
+        <button type="button" id="mas-actas" class="btn btn-outline-primary" hidden>Mostrar más actas</button>
     </div>
 </div>
 
@@ -161,6 +171,6 @@
 <script src="../js/supabaseClient.js"></script>
 <script src="../js/rol_guard.js"></script>
 <script src="../js/exportacionExcel.js"></script>
-<script src="../js/recepcion.js?v=validar-acta"></script>
+<script src="../js/recepcion.js?v=20261227-4"></script>
 </body>
 </html>

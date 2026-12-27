@@ -3,7 +3,7 @@
 -- Cumple numerales BPA 6.2.5.16 (control de accesos + auditoría),
 -- 6.2.5.17 (backup / contingencia -> se gestiona desde el panel
 -- de Supabase, ver LEEME_SUPABASE.md) y 6.2.5.18 (accesibilidad
--- documental: MOF y POEs vigentes).
+-- documental: MAN y POEs vigentes).
 -- ============================================================
 
 create extension if not exists "pgcrypto";
@@ -82,11 +82,11 @@ create table kardex_movimientos (
     created_at timestamptz default now()
 );
 
--- ---------- REPOSITORIO DOCUMENTAL: MOF / POEs (6.2.5.18) ----------
+-- ---------- REPOSITORIO DOCUMENTAL: MAN / POEs (6.2.5.18) ----------
 create table documentos (
     id uuid primary key default gen_random_uuid(),
     codigo text,
-    categoria text not null,          -- MOF, POE, Formato, Proveedor, etc.
+    categoria text not null,          -- MAN, POE, Formato, INSTRUCTIVO, ETIQUETA, etc.
     nombre text not null,
     version text not null,
     fecha_vigencia_desde date,
@@ -172,7 +172,7 @@ insert into productos (codigo, nombre, presentacion, reg_sanitario, fabricante, 
 ('D00035', 'AMOXICILINA 500MG', 'Caja x 50 cápsulas', 'RS67890', 'LABORATORIOS XYZ', 'PERÚ');
 
 insert into documentos (categoria, nombre, version, fecha_vigencia, subido_por) values
-('MOF', 'Manual de Organización y Funciones', 'v1.0', current_date + interval '1 year', 'admin'),
+('MAN', 'Manual de Organización y Funciones', 'v1.0', current_date + interval '1 year', 'admin'),
 ('POE', 'POE Recepción de Productos', 'v2.0', current_date + interval '1 year', 'admin'),
 ('POE', 'Procedimiento ante pérdida o daño de documentación', 'v1.0', current_date + interval '1 year', 'admin');
 

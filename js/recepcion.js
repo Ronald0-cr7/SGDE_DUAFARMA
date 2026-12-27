@@ -8,7 +8,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('rc-recibido-por').value = sesion?.nombre || '';
     await cargarProductos();
     agregarFilaProducto();
-    await cargarRecepciones();
+    const origen = new URLSearchParams(window.location.search);
+    if (origen.has('kardex')) {
+        const fila = document.querySelector('#tabla-detalle-editor tbody tr');
+        const producto = fila.querySelector('.producto-select');
+        producto.value = origen.get('producto');
+        if (producto.value) {
+            manejarCambioDetalle({target:producto});
+            for (const [campo,selector] of Object.entries({lote:'.lote',fecha_venc:'.fecha-venc',
+                fabricante:'.dato-fabricante',procedencia:'.dato-procedencia'})) {
+                fila.querySelector(selector).value = origen.get(campo) ?? '';
+            }
+        }
+    }
     document.getElementById('btn-agregar-producto').addEventListener('click', agregarFilaProducto);
     document.querySelector('#tabla-detalle-editor tbody').addEventListener('change', manejarCambioDetalle);
     document.querySelector('#tabla-detalle-editor tbody').addEventListener('click', manejarClickDetalle);
@@ -19,6 +31,12 @@ document.addEventListener('DOMContentLoaded', async () => {
         cargarRecepciones();
     });
     document.getElementById('btn-cancelar-edicion-acta').addEventListener('click', reiniciarFormularioActa);
+    document.getElementById('limpiar-actas').onclick = () => {
+        document.getElementById('form-buscar-actas').reset();
+        cargarRecepciones();
+    };
+    document.getElementById('mas-actas').onclick = () => pintarActas(limiteActas + 25);
+    await cargarRecepciones();
 });
 
 function fechaActualLima() {
@@ -78,8 +96,8 @@ function agregarFilaProducto() {
         <td><input type="number" min="1" step="1" class="form-control form-control-sm campo-manual cant-recibida" required></td>
         <td><select class="form-control form-control-sm campo-manual producto-select" required>${opcionesProductos()}</select></td>
         <td><span class="dato-producto dato-nombre"></span></td><td><span class="dato-producto dato-presentacion"></span></td>
-        <td><span class="dato-producto dato-concentracion"></span></td><td><span class="dato-producto dato-fabricante"></span></td>
-        <td><span class="dato-producto dato-procedencia"></span></td>
+        <td><span class="dato-producto dato-concentracion"></span></td><td><input class="form-control form-control-sm campo-manual dato-fabricante" aria-label="Fabricante"></td>
+        <td><input class="form-control form-control-sm campo-manual dato-procedencia" aria-label="Procedencia"></td>
         <td><input type="text" class="form-control form-control-sm campo-manual lote" required></td>
         <td><input type="date" class="form-control form-control-sm campo-manual fecha-venc" required></td>
         <td><span class="dato-producto dato-registro"></span></td><td><span class="dato-producto dato-condicion"></span></td>
@@ -100,9 +118,11 @@ function manejarCambioDetalle(e) {
     const tr = e.target.closest('tr');
     const p = PRODUCTOS_RECEPCION.find(item => item.id === e.target.value);
     const valores = { '.dato-nombre':p?.nombre, '.dato-presentacion':p?.presentacion, '.dato-concentracion':p?.concentracion_forma,
-        '.dato-fabricante':p?.fabricante, '.dato-procedencia':p?.procedencia, '.dato-registro':p?.reg_sanitario,
+        '.dato-registro':p?.reg_sanitario,
         '.dato-condicion':p?.condicion_almacen };
     Object.entries(valores).forEach(([selector, valor]) => { tr.querySelector(selector).textContent = valor || ''; });
+    tr.querySelector('.dato-fabricante').value = p?.fabricante || '';
+    tr.querySelector('.dato-procedencia').value = p?.procedencia || '';
     tr.querySelector('.lote').value = p?.lote || '';
     tr.querySelector('.fecha-venc').value = p?.fecha_venc || '';
     tr.querySelector('.estado').value = p?.estado_embalaje || 'CONFORME';
@@ -121,6 +141,8 @@ function leerDetalles() {
         producto_id: tr.querySelector('.producto-select').value,
         cant_solicitada: Number(tr.querySelector('.cant-solicitada').value || 0),
         cant_recibida: Number(tr.querySelector('.cant-recibida').value || 0),
+        fabricante: tr.querySelector('.dato-fabricante').value.trim(),
+        procedencia: tr.querySelector('.dato-procedencia').value.trim(),
         lote: tr.querySelector('.lote').value.trim(), fecha_venc: tr.querySelector('.fecha-venc').value || null,
         estado_embalaje: tr.querySelector('.estado').value
     }));
@@ -173,6 +195,10 @@ async function guardarActa(e) {
         await registrarAuditoria(actaId ? 'UPDATE' : 'INSERT', 'recepciones', actaId || recepcionId,
             `Acta ${cabecera.guia_numero} con ${detalles.length} producto(s); Kardex actualizado`);
         alert(actaId ? 'Acta y Kardex actualizados.' : 'Acta registrada y Kardex actualizado.');
+        if (!actaId && new URLSearchParams(window.location.search).has('kardex')) {
+            window.location.href = 'kardex.html?acta=' + encodeURIComponent(recepcionId);
+            return;
+        }
         reiniciarFormularioActa();
         await cargarRecepciones();
     } catch (err) {
@@ -195,24 +221,88 @@ function reiniciarFormularioActa() {
     document.getElementById('btn-cancelar-edicion-acta').classList.add('d-none');
 }
 
+let consultaActas = 0;
+let limiteActas = 25;
+const formatoRegistro = new Intl.DateTimeFormat('es-PE', {
+    timeZone:'America/Lima', day:'2-digit', month:'2-digit', year:'numeric'
+});
+
+function codigoActa(valor) {
+    return String(valor ?? '').normalize('NFKC').toUpperCase().replace(/[^A-Z0-9]/g,'');
+}
+
 async function cargarRecepciones() {
-    const guia = document.getElementById('buscar-acta-guia').value.trim();
-    const fecha = document.getElementById('buscar-acta-fecha').value;
-    let consulta = supabaseClient.from('recepciones')
-        .select('id,fecha,guia_numero,proveedor,tipo_ingreso,usuario_registro,recepcion_detalle(id)');
-    if (guia) consulta = consulta.ilike('guia_numero', guia.replace(/[\\%_*]/g, '\\$&'));
-    if (fecha) consulta = consulta.eq('fecha', fecha);
-    const { data, error } = await consulta.order('created_at', { ascending:false }).limit(guia || fecha ? 100 : 15);
-    if (error) return manejarErrorSupabase(error);
-    ACTAS_CACHE = data || [];
-    document.querySelector('#tabla-recepciones tbody').innerHTML = ACTAS_CACHE.length ? ACTAS_CACHE.map(r => `<tr>
-        <td>${escapar(r.fecha)}</td><td>${escapar(r.guia_numero)}</td><td>${escapar(r.proveedor)}</td><td>${escapar(r.tipo_ingreso)}</td>
-        <td>${r.recepcion_detalle?.length || 0}</td><td>${escapar(r.usuario_registro)}</td><td class="text-nowrap">
+    const solicitud = ++consultaActas;
+    const texto = document.getElementById('buscar-acta-guia').value.trim();
+    const guia = codigoActa(texto);
+    const desde = document.getElementById('buscar-acta-fecha').value;
+    const hasta = document.getElementById('buscar-acta-hasta').value || desde;
+    const registro = document.getElementById('buscar-acta-tipo').value === 'created_at';
+    const estado = document.getElementById('estado-actas');
+    const cuerpo = document.querySelector('#tabla-recepciones tbody');
+    cuerpo.innerHTML = '';
+    ACTAS_CACHE = [];
+    document.getElementById('mas-actas').hidden = true;
+    if (texto && !guia) {
+        estado.textContent = 'Escribe letras o números de la guía o factura.';
+        return;
+    }
+    if (desde && hasta < desde) {
+        estado.textContent = 'La fecha final debe ser igual o posterior al inicio.';
+        return;
+    }
+    estado.textContent = 'Buscando actas…';
+    const resultados = [];
+    try {
+        // Comparar el código sin separadores en todas las páginas del periodo solicitado.
+        for (let inicio=0;;) {
+            let consulta = supabaseClient.from('recepciones')
+                .select('id,fecha,created_at,guia_numero,proveedor,tipo_ingreso,usuario_registro,recepcion_detalle(count)');
+            if (registro) {
+                if (desde) consulta = consulta.gte('created_at', desde+'T00:00:00-05:00');
+                if (hasta) {
+                    const siguiente = new Date(hasta+'T00:00:00-05:00');
+                    siguiente.setUTCDate(siguiente.getUTCDate()+1);
+                    consulta = consulta.lt('created_at', siguiente.toISOString());
+                }
+            } else {
+                if (desde) consulta = consulta.gte('fecha',desde);
+                if (hasta) consulta = consulta.lte('fecha',hasta);
+            }
+            const {data,error} = await consulta.order('created_at',{ascending:false})
+                .order('id',{ascending:false}).range(inicio,inicio+499);
+            if (solicitud !== consultaActas) return;
+            if (error) throw error;
+            for (const acta of data || []) {
+                if (!guia || codigoActa(acta.guia_numero).includes(guia)) resultados.push(acta);
+            }
+            if (!data || data.length<500) break;
+            inicio += data.length;
+        }
+        ACTAS_CACHE = resultados;
+        pintarActas(25);
+    } catch(error) {
+        if (solicitud !== consultaActas) return;
+        estado.textContent = 'No se pudo consultar el historial. Vuelve a intentar la búsqueda.';
+        manejarErrorSupabase(error);
+    }
+}
+
+function pintarActas(limite) {
+    limiteActas = limite;
+    const total = ACTAS_CACHE.length;
+    document.getElementById('mas-actas').hidden = total <= limite;
+    document.getElementById('estado-actas').textContent = total
+        ? `Mostrando ${Math.min(limite,total)} de ${total} actas.`
+        : 'Sin coincidencias. Revisa el número, el tipo de fecha o limpia los filtros.';
+    document.querySelector('#tabla-recepciones tbody').innerHTML = ACTAS_CACHE.length ? ACTAS_CACHE.slice(0,limite).map(r => `<tr>
+        <td>${escapar(r.fecha?.split('-').reverse().join('/'))}</td><td>${r.created_at ? formatoRegistro.format(new Date(r.created_at)) : '—'}</td><td>${escapar(r.guia_numero)}</td><td>${escapar(r.proveedor)}</td><td>${escapar(r.tipo_ingreso)}</td>
+        <td>${r.recepcion_detalle?.[0]?.count ?? r.recepcion_detalle?.length ?? 0}</td><td>${escapar(r.usuario_registro)}</td><td class="text-nowrap">
         <button class="btn btn-info btn-sm ver-acta" data-id="${r.id}"><i class="fas fa-eye"></i> Ver</button>
         <button class="btn btn-success btn-sm descargar-acta" data-id="${r.id}"><i class="fas fa-file-excel"></i> Excel</button>
         <button class="btn btn-outline-primary btn-sm editar-acta solo-escritura" data-id="${r.id}"><i class="fas fa-pen"></i> Editar</button>
         <button class="btn btn-outline-danger btn-sm eliminar-acta solo-escritura" data-id="${r.id}"><i class="fas fa-trash"></i> Eliminar</button></td></tr>`).join('') :
-        '<tr><td colspan="7">No se encontraron actas.</td></tr>';
+        '<tr><td colspan="8">No se encontraron actas.</td></tr>';
     if (JSON.parse(localStorage.getItem('sesion_usuario') || 'null')?.rol === 'auxiliar') {
         document.querySelectorAll('#tabla-recepciones .solo-escritura').forEach(boton => boton.style.display = 'none');
     }
@@ -265,12 +355,11 @@ async function manejarAccionActa(e) {
     if ((boton.classList.contains('editar-acta') || boton.classList.contains('eliminar-acta')) && sesion?.rol === 'auxiliar') return;
     if (boton.classList.contains('eliminar-acta')) {
         const acta = ACTAS_CACHE.find(item => item.id === boton.dataset.id);
-        if (!confirm(`¿Eliminar el acta ${acta?.guia_numero || ''}? También se quitarán sus movimientos de Kardex y se recalculará el stock.`)) return;
+        if (!confirm(`¿Eliminar el acta ${acta?.guia_numero || ''}? Se quitarán sus ingresos y se recalculará el stock. Las salidas se conservarán y, si están vinculadas a esta acta, pasarán a otra acta anterior del mismo producto y lote con saldo suficiente.`)) return;
         boton.disabled = true;
         try {
             const { error } = await supabaseClient.rpc('eliminar_acta_completa', { p_recepcion_id:boton.dataset.id });
             if (error) throw error;
-            await registrarAuditoria('DELETE', 'recepciones', boton.dataset.id, `Acta eliminada: ${acta?.guia_numero || ''}; Kardex y stock recalculados`);
             if (document.getElementById('rc-id').value === boton.dataset.id) reiniciarFormularioActa();
             await cargarRecepciones();
         } catch (err) { manejarErrorSupabase(err, `No se pudo eliminar el acta: ${err?.message || 'error desconocido'}`); }
@@ -308,6 +397,10 @@ function cargarActaEnFormulario(acta) {
         fila.querySelector('.producto-select').dispatchEvent(new Event('change', { bubbles:true }));
         fila.querySelector('.cant-solicitada').value = detalle.cant_solicitada ?? 0;
         fila.querySelector('.cant-recibida').value = detalle.cant_recibida ?? 0;
+        for (const campo of ['fabricante', 'procedencia']) {
+            const input = fila.querySelector('.dato-' + campo);
+            input.value = detalle.producto_snapshot?.[campo] ?? input.value;
+        }
         fila.querySelector('.lote').value = detalle.lote || '';
         fila.querySelector('.fecha-venc').value = detalle.fecha_venc || '';
         fila.querySelector('.estado').value = detalle.estado_embalaje || 'CONFORME';
@@ -322,13 +415,13 @@ function mostrarDetalleActa(acta) {
     document.getElementById('modal-detalle-acta')?.remove();
     const filas = (acta.recepcion_detalle || []).map(d => {
         const p = { ...(d.productos || {}), ...(d.producto_snapshot || {}) };
-        return `<tr><td>${escapar(p.codigo)}</td><td>${escapar(p.nombre)}</td><td>${escapar(d.lote)}</td><td>${escapar(d.fecha_venc)}</td>
+        return `<tr><td>${escapar(p.codigo)}</td><td>${escapar(p.nombre)}</td><td>${escapar(p.fabricante)}</td><td>${escapar(p.procedencia)}</td><td>${escapar(d.lote)}</td><td>${escapar(d.fecha_venc)}</td>
             <td>${d.cant_solicitada || 0}</td><td>${d.cant_recibida || 0}</td><td>${escapar(d.estado_embalaje)}</td></tr>`;
     }).join('');
     document.body.insertAdjacentHTML('beforeend', `<div class="modal fade" id="modal-detalle-acta" tabindex="-1"><div class="modal-dialog modal-xl"><div class="modal-content">
       <div class="modal-header"><h5 class="modal-title">Acta ${escapar(acta.guia_numero)}</h5><button class="close" data-dismiss="modal">&times;</button></div>
       <div class="modal-body"><p><strong>Fecha:</strong> ${escapar(acta.fecha)} &nbsp; <strong>Proveedor:</strong> ${escapar(acta.proveedor)} &nbsp; <strong>Tipo:</strong> ${escapar(acta.tipo_ingreso)}</p>
-      <div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Código</th><th>Producto</th><th>Lote</th><th>Vencimiento</th><th>Solicitada</th><th>Recibida</th><th>Embalaje</th></tr></thead><tbody>${filas}</tbody></table></div></div>
+      <div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Código</th><th>Producto</th><th>Fabricante</th><th>Procedencia</th><th>Lote</th><th>Vencimiento</th><th>Solicitada</th><th>Recibida</th><th>Embalaje</th></tr></thead><tbody>${filas}</tbody></table></div></div>
       <div class="modal-footer"><button class="btn btn-secondary" data-dismiss="modal">Cerrar</button></div></div></div></div>`);
     $('#modal-detalle-acta').modal('show').on('hidden.bs.modal', function () { this.remove(); });
 }

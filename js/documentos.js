@@ -1,5 +1,5 @@
 // ============================================================
-// documentos.js — Repositorio MOF/POE con archivos reales
+// documentos.js — Repositorio MAN/POE con archivos reales
 // (PDF, Word, Excel) guardados en Supabase Storage.
 //
 // Las descargas del bucket documentos usan la sesión de Supabase.
@@ -184,7 +184,7 @@ function renderizarDocumentos() {
 
         return `
         <tr class="${estado === 'obsoleto' ? 'text-muted' : ''}">
-            <td>${escaparDocumento(d.codigo || '—')}</td><td>${escaparDocumento(d.categoria)}</td>
+            <td>${escaparDocumento(d.codigo || '—')}</td><td>${escaparDocumento(d.categoria === 'Proveedor' ? 'Categoría anterior' : d.categoria)}</td>
             <td>${escaparDocumento(d.nombre)}</td><td>${escaparDocumento(d.version)}</td>
             <td>${fechaDocumento(d.created_at)}</td>
             <td>${escaparDocumento(d.fecha_vigencia_desde || '—')}</td>
@@ -210,7 +210,14 @@ function renderizarDocumentos() {
 function abrirEdicionDocumento(doc) {
     document.getElementById('ed-id').value = doc.id;
     document.getElementById('ed-archivo-path-actual').value = doc.archivo_path || '';
-    document.getElementById('ed-categoria').value = doc.categoria;
+    const selector = document.getElementById('ed-categoria');
+    selector.querySelector('[data-anterior]')?.remove();
+    if (![...selector.options].some(op => op.value === doc.categoria)) {
+        const opcion = new Option('Conservar categoría anterior', doc.categoria);
+        opcion.dataset.anterior = 'true';
+        selector.add(opcion);
+    }
+    selector.value = doc.categoria;
     document.getElementById('ed-codigo').value = doc.codigo || '';
     document.getElementById('ed-codigo').required = Boolean(doc.codigo);
     document.getElementById('ed-nombre').value = doc.nombre;
