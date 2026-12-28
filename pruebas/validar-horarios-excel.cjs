@@ -16,6 +16,7 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
                 URL:{createObjectURL:b=>{archivo=b;return 'blob:test';},revokeObjectURL:()=>{}},
                 document:{body:{appendChild(){}},createElement:()=>({click(){nombre=this.download;},remove(){}})},
             };
+            Function('window',fs.readFileSync('js/cronologiaKardex.js','utf8'))(context.window);
             Function(...Object.keys(context),fs.readFileSync('js/exportacionExcel.js','utf8'))(...Object.values(context));
             const acta={guia_numero:'PRUEBA',fecha:'2026-11-12',
                 entrega_inicio:'2026-11-12T08:50:00+00:00',entrega_termino:'2026-11-12T08:55:00+00:00',

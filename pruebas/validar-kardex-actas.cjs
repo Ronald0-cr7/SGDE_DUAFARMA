@@ -110,6 +110,7 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
         }catch(e){return {error:{code:e.code,message:e.message}};}}
     };
     w.perfilSGDEListo = Promise.resolve({ rol: 'admin' });
+    w.eval(fs.readFileSync('js/cronologiaKardex.js','utf8'));
     w.eval(fs.readFileSync('js/kardex.js','utf8'));w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
     for(let i=0;i<100&&!w.document.querySelector('#tabla-lista-kardex tbody tr');i++)await new Promise(r=>setTimeout(r,10));
     assert.equal(w.document.querySelectorAll('#kx-producto option').length,2);
@@ -117,7 +118,7 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
     assert.equal(w.document.getElementById('ks-producto').disabled,true);
     assert.equal(w.document.querySelectorAll('#ks-producto option').length,1);
     assert.match(w.document.getElementById('ks-disponible').textContent,/50/);
-    for(const[k,v]of Object.entries({'ks-cliente':'Cliente del acta A','ks-tipo-doc':'Factura','ks-num-doc':'A-UI','ks-cantidad':'25','ks-realizado':'Ana Soto','ks-verificado':'Luis Vega'}))w.document.getElementById(k).value=v;
+    for(const[k,v]of Object.entries({'ks-fecha':'2026-10-01','ks-cliente':'Cliente del acta A','ks-tipo-doc':'Factura','ks-num-doc':'A-UI','ks-cantidad':'25','ks-realizado':'Ana Soto','ks-verificado':'Luis Vega'}))w.document.getElementById(k).value=v;
     await w.guardarSalidaKardex({preventDefault(){}});
     assert.equal(await saldo(a),25);assert.equal(await saldo(b),300);
     const factura=(await db.query("select * from kardex_movimientos where num_doc='A-UI'")).rows[0];
@@ -276,7 +277,8 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
     assert.deepEqual([...w.document.getElementById('kx-producto').options].map(o=>o.value),[loteA]);
     const consolidado=await w.leerMovimientosKardex(loteA);
     assert.ok(consolidado.some(m=>m.recepcion_id===a));
-    assert.ok(consolidado.some(m=>m.recepcion_id===nuevaActa && Number(m.saldo)===125));
+    assert.ok(consolidado.some(m=>m.recepcion_id===nuevaActa && Number(m.saldo)===150));
+    assert.equal(consolidado.at(-1).saldo,10);
     assert.ok(consolidado.some(m=>Number(m.salida)>0));
     assert.ok(consolidado.some(m=>Number(m.ingreso)>0));
     for(const accion of ['editar-movimiento','eliminar-movimiento','eliminar-ingreso'])

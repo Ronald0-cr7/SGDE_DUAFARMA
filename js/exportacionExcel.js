@@ -110,6 +110,7 @@
     }
 
     async function exportarKardexPlantilla(producto,movimientos) {
+        movimientos = window.prepararKardex(movimientos);
         if(!producto) throw new Error('No se encontró el producto seleccionado.');
         if (movimientos.some(m => producto.actas
             ? m.kardex_lote_id !== producto.id || m.producto_id !== producto.producto_id

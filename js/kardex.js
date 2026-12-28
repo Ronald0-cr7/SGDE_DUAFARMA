@@ -156,7 +156,7 @@ async function leerMovimientosKardex(kardexId) {
             .order('id', { ascending:true }).range(desde, desde + 999);
         if (error) throw error;
         movimientos.push(...(data || []));
-        if (!data || data.length < 1000) return movimientos;
+        if (!data || data.length < 1000) return window.prepararKardex(movimientos);
     }
 }
 
@@ -281,7 +281,7 @@ async function cargarKardex() {
     document.querySelector('#tabla-kardex tbody').innerHTML = KARDEX_ACTUAL.map(m => `<tr>
         <td>${escaparKardex(m.fecha)}</td><td>${escaparKardex(m.guia_numero)}</td><td>${escaparKardex([m.tipo_doc, m.num_doc].filter(Boolean).join(' · '))}</td><td>${escaparKardex(m.proveedor_cliente)}</td>
         <td>${escaparKardex(m.lote)}</td><td>${escaparKardex(m.fecha_venc)}</td><td>${m.ingreso || 0}</td><td>${m.salida || 0}</td>
-        <td><strong>${m.saldo || 0}</strong></td><td>${escaparKardex(m.observaciones)}</td>
+        <td><strong>${m.saldo || 0}</strong></td><td>${escaparKardex(m.realizado_por)}</td><td>${escaparKardex(m.verificado_por)}</td><td>${escaparKardex(m.observaciones)}</td>
         <td class="text-nowrap">${!puedeEditar ? '<span class="text-muted">Solo lectura</span>' : Number(m.ingreso)>0 ? botonIngreso(m) : `
             <button type="button" class="btn btn-sm btn-outline-primary editar-movimiento" data-id="${m.id}" >Editar salida</button>
             <button type="button" class="btn btn-sm btn-outline-danger eliminar-movimiento" data-id="${m.id}" >Eliminar salida</button>`}</td></tr>`).join('');
