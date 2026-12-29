@@ -89,7 +89,7 @@
         }
         for(let i=0;i<total;i++) {
             const f=9+i,d=detalles[i];
-            if(d){const p={...(d.productos||{}),...(d.producto_snapshot||{})};ws.getRow(f).values=[Number(d.cant_solicitada||0),Number(d.cant_recibida||0),p.codigo||'',p.nombre||'',p.presentacion||'',p.concentracion_forma||'',p.fabricante||'',p.procedencia||'',d.lote||'',fecha(d.fecha_venc),p.reg_sanitario||'',p.condicion_almacen||'',d.estado_embalaje||''];}
+            if(d){const p={...(d.producto_snapshot||{}),...(d.productos||{})};ws.getRow(f).values=[Number(d.cant_solicitada||0),Number(d.cant_recibida||0),p.codigo||'',p.nombre||'',p.presentacion||'',p.concentracion_forma||'',p.fabricante||'',p.procedencia||'',d.lote||'',fecha(d.fecha_venc),p.reg_sanitario||'',p.condicion_almacen||'',d.estado_embalaje||''];}
             ws.getRow(f).height=d?47:18;rango(ws,`A${f}:M${f}`,{size:7});celda(ws.getCell(f,1),{fill:C.amarillo,size:7});celda(ws.getCell(f,2),{fill:C.amarillo,size:7});
             if (d) formatoCantidades(ws.getRow(f), [1, 2]);
         }

@@ -399,7 +399,7 @@ function cargarActaEnFormulario(acta) {
         fila.querySelector('.cant-recibida').value = detalle.cant_recibida ?? 0;
         for (const campo of ['fabricante', 'procedencia']) {
             const input = fila.querySelector('.dato-' + campo);
-            input.value = detalle.producto_snapshot?.[campo] ?? input.value;
+            input.value = detalle.productos ? (detalle.productos[campo] ?? "") : (detalle.producto_snapshot?.[campo] ?? input.value);
         }
         fila.querySelector('.lote').value = detalle.lote || '';
         fila.querySelector('.fecha-venc').value = detalle.fecha_venc || '';
@@ -414,14 +414,14 @@ function cargarActaEnFormulario(acta) {
 function mostrarDetalleActa(acta) {
     document.getElementById('modal-detalle-acta')?.remove();
     const filas = (acta.recepcion_detalle || []).map(d => {
-        const p = { ...(d.productos || {}), ...(d.producto_snapshot || {}) };
-        return `<tr><td>${escapar(p.codigo)}</td><td>${escapar(p.nombre)}</td><td>${escapar(p.fabricante)}</td><td>${escapar(p.procedencia)}</td><td>${escapar(d.lote)}</td><td>${escapar(d.fecha_venc)}</td>
+        const p = { ...(d.producto_snapshot || {}), ...(d.productos || {}) };
+        return `<tr><td>${escapar(p.codigo)}</td><td>${escapar(p.nombre)}</td><td>${escapar(p.fabricante)}</td><td>${escapar(p.procedencia)}</td><td>${escapar(p.reg_sanitario)}</td><td>${escapar(d.lote)}</td><td>${escapar(d.fecha_venc)}</td>
             <td>${d.cant_solicitada || 0}</td><td>${d.cant_recibida || 0}</td><td>${escapar(d.estado_embalaje)}</td></tr>`;
     }).join('');
     document.body.insertAdjacentHTML('beforeend', `<div class="modal fade" id="modal-detalle-acta" tabindex="-1"><div class="modal-dialog modal-xl"><div class="modal-content">
       <div class="modal-header"><h5 class="modal-title">Acta ${escapar(acta.guia_numero)}</h5><button class="close" data-dismiss="modal">&times;</button></div>
       <div class="modal-body"><p><strong>Fecha:</strong> ${escapar(acta.fecha)} &nbsp; <strong>Proveedor:</strong> ${escapar(acta.proveedor)} &nbsp; <strong>Tipo:</strong> ${escapar(acta.tipo_ingreso)}</p>
-      <div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Código</th><th>Producto</th><th>Fabricante</th><th>Procedencia</th><th>Lote</th><th>Vencimiento</th><th>Solicitada</th><th>Recibida</th><th>Embalaje</th></tr></thead><tbody>${filas}</tbody></table></div></div>
+      <div class="table-responsive"><table class="table table-bordered table-sm"><thead><tr><th>Código</th><th>Producto</th><th>Fabricante</th><th>Procedencia</th><th>R.S.</th><th>Lote</th><th>Vencimiento</th><th>Solicitada</th><th>Recibida</th><th>Embalaje</th></tr></thead><tbody>${filas}</tbody></table></div></div>
       <div class="modal-footer"><button class="btn btn-secondary" data-dismiss="modal">Cerrar</button></div></div></div></div>`);
     $('#modal-detalle-acta').modal('show').on('hidden.bs.modal', function () { this.remove(); });
 }

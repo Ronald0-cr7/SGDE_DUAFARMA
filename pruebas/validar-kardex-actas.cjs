@@ -94,6 +94,11 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
     w.alert=m=>{throw new Error(m);};w.manejarErrorSupabase=e=>{throw e;};
     w.supabaseClient={
         from(tabla){
+            if (tabla === 'productos') return {select(){return this}, async in(campo,ids){
+                assert.equal(campo,'id');
+                const r=await db.query('select id,fabricante,procedencia,reg_sanitario from productos where id in ('+ids.map((_,i)=>'$'+(i+1)).join(',')+')',ids);
+                return {data:r.rows};
+            }};
             assert.ok(['kardex_por_lote','kardex_movimientos'].includes(tabla));
             let filtros=[],params=[],limite='';
             const q={select(){return q;},order(){return q;},eq(k,v){assert.ok(['id','producto_id','recepcion_id','kardex_lote_id'].includes(k));params.push(v);filtros.push(`${k}=$${params.length}`);return q;},is(k,v){assert.equal(k,'recepcion_id');assert.equal(v,null);filtros.push('recepcion_id is null');return q;},gt(k,v){assert.ok(['salida','ingreso'].includes(k));params.push(v);filtros.push(`${k}>$${params.length}`);return q;},range(a,b){limite=` limit ${b-a+1} offset ${a}`;return q;},then(ok,fail){return db.query(`select * from ${tabla}${filtros.length?' where '+filtros.join(' and '):''} order by ${tabla==='kardex_por_lote'?'id':'created_at,id'}${limite}`,params).then(r=>({data:r.rows.map(normalize)})).then(ok,fail);}};
@@ -155,6 +160,9 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
     await assert.rejects(w.aplicarFiltroFechas(),/posterior/);
     w.document.getElementById('kx-filtro-fechas').reset();await w.aplicarFiltroFechas();
     assert.equal(w.document.querySelectorAll('#tabla-lista-kardex tbody tr').length,2);
+    for (const fila of w.document.querySelectorAll('#tabla-lista-kardex tbody tr')) {
+        assert.match(fila.textContent, /R\.S\. RS-A/);
+    }
     w.document.getElementById('kx-buscar').value='acta-b';await w.aplicarFiltroFechas();
     assert.deepEqual([...w.document.getElementById('kx-producto').options].map(o=>o.value),[loteB]);
     w.document.getElementById('kx-buscar').value=p.nombre.toLowerCase();await w.aplicarFiltroFechas();

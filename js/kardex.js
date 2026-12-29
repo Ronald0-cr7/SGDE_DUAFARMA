@@ -103,8 +103,23 @@ async function leerCatalogoKardex() {
         const {data,error}=await supabaseClient.from('kardex_por_lote').select('*').order('id').range(desde,desde+999);
         if(error) throw error;
         filas.push(...(data || []).map(k=>({...k.producto,...k})));
-        if(!data || data.length<1000) return filas;
+        if(!data || data.length<1000) break;
     }
+    // La vista usa datos hist?ricos para identificar el lote. Solo actualizar la presentaci?n.
+    const ids = [...new Set(filas.map(k => k.producto_id).filter(Boolean))];
+    const actuales = new Map();
+    for (let i = 0; i < ids.length; i += 50) {
+        const {data,error} = await supabaseClient.from('productos')
+            .select('id,fabricante,procedencia,reg_sanitario').in('id', ids.slice(i,i+50));
+        if (error) throw error;
+        for (const {id, fabricante, procedencia, reg_sanitario} of data || []) {
+            actuales.set(id, {fabricante, procedencia, reg_sanitario});
+        }
+    }
+    return filas.map(k => {
+        const p = actuales.get(k.producto_id);
+        return p ? {...k, ...p, producto:{...k.producto, ...p}} : k;
+    });
 }
 
 async function cargarSalidasPendientes() {
