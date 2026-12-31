@@ -71,7 +71,7 @@
 
         ws.mergeCells('A2:B3');rango(ws,'A2:B3',{border:false});await logo(wb,ws,'A2:B3');
         unir(ws,'C2:J3','ACTA DE RECEPCIÓN DE PRODUCTOS',{bold:true,size:12});
-        unir(ws,'K2:M3',`N°: ${acta.guia_numero||'................'}`,{bold:true,size:9});
+        unir(ws,'K2:M3',`N°: ${acta.codigo_recepcion || acta.guia_numero || ''}`,{bold:true,size:9});
         ws.getRow(2).height=24;ws.getRow(3).height=24;
         unir(ws,'A4:J4','DATOS GENERALES',{bold:true,align:'left'});unir(ws,'K4:L4','TIPO DE INGRESO:',{bold:true,align:'left'});celda(ws.getCell('M4'),{bold:true});
         unir(ws,'A5:J5',`GUÍA REMISIÓN/FACTURA:  ${acta.guia_numero||''}                                      DAM: N.A`,{bold:true,align:'left'});
@@ -96,7 +96,7 @@
         const fr=9+total;
         unir(ws,`A${fr}:E${fr}`,'Entregado por (Transportista):',{align:'left',size:7});unir(ws,`F${fr}:M${fr}`,'Recibido por (Almacén):',{align:'left',size:7});
         const iz=[`Nombre: ${acta.transportista_nombre||''}`,`Fecha y hora de inicio: ${fecha(acta.entrega_inicio,true)}`,`Fecha y hora de término: ${fecha(acta.entrega_termino,true)}`];
-        const de=[`Nombre: ${acta.recibido_por||''}`,`Fecha y hora de inicio: ${fecha(acta.recepcion_inicio,true)}`,`Fecha y hora de término: ${fecha(acta.recepcion_termino,true)}`];
+        const de=['Nombre: Sameer Hasnain',`Fecha y hora de inicio: ${fecha(acta.recepcion_inicio,true)}`,`Fecha y hora de término: ${fecha(acta.recepcion_termino,true)}`];
         iz.forEach((t,i)=>{unir(ws,`A${fr+1+i}:E${fr+1+i}`,t,{align:'left',size:7});unir(ws,`F${fr+1+i}:M${fr+1+i}`,de[i],{align:'left',size:7});});
         const ff=fr+4;unir(ws,`A${ff}:E${ff+4}`,'',{});unir(ws,`F${ff}:M${ff+4}`,'',{});
         unir(ws,`A${ff+5}:E${ff+5}`,'FIRMA:',{bold:true,align:'left'});unir(ws,`F${ff+5}:M${ff+5}`,'FIRMA:',{bold:true,align:'left'});

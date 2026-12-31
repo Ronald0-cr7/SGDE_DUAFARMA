@@ -18,14 +18,16 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
             };
             Function('window',fs.readFileSync('js/cronologiaKardex.js','utf8'))(context.window);
             Function(...Object.keys(context),fs.readFileSync('js/exportacionExcel.js','utf8'))(...Object.values(context));
-            const acta={guia_numero:'PRUEBA',fecha:'2026-11-12',
+            const acta={codigo_recepcion:'11 - 01',recibido_por:'Director Técnico',guia_numero:'PRUEBA',fecha:'2026-11-12',
                 entrega_inicio:'2026-11-12T08:50:00+00:00',entrega_termino:'2026-11-12T08:55:00+00:00',
                 recepcion_inicio:'2026-11-12T08:56:00+00:00',recepcion_termino:'2026-11-12T09:25:00+00:00',
                 recepcion_detalle:[{cant_solicitada:10,cant_recibida:10,fecha_venc:'2028-01-01',productos:{nombre:'Producto'}}]};
             await context.window.SGDEExcel.exportarActaExcel(acta);
             let wb=new ExcelJS.Workbook();await wb.xlsx.load(await archivo.arrayBuffer());
+            const codigo=acta.codigo_recepcion;
+            assert.equal(wb.worksheets[0].getCell('K2').value,'N°: '+codigo);
             const textos=[];wb.worksheets[0].eachRow(row=>row.eachCell(cell=>{if(typeof cell.value==='string')textos.push(cell.value);}));
-            for(const expected of ['Fecha y hora de inicio: 12/11/2026, 08:50',
+            for(const expected of ['Nombre: Sameer Hasnain','Fecha y hora de inicio: 12/11/2026, 08:50',
                 'Fecha y hora de término: 12/11/2026, 08:55',
                 'Fecha y hora de inicio: 12/11/2026, 08:56',
                 'Fecha y hora de término: 12/11/2026, 09:25']) assert.ok(textos.includes(expected),`${zone}: ${expected}`);

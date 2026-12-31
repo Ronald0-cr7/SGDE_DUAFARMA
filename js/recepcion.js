@@ -180,6 +180,12 @@ async function guardarActa(e) {
     if (![cabecera.guia_numero, cabecera.proveedor, cabecera.transportista_nombre, cabecera.recibido_por].every(Boolean)) {
         return mostrarAlertaActa('Acta incompleta. Ingresa la guía o factura, el proveedor, el transportista y quién recibió los productos.');
     }
+    const codigo = document.getElementById('rc-codigo').value.trim().replace(/\s*-\s*/, ' - ');
+    const mes = cabecera.fecha.slice(5, 7);
+    if (codigo && (!/^\d{2} - (0[1-9]|[1-9]\d{1,8})$/.test(codigo) || !codigo.startsWith(mes))) {
+        return alert('Usa el mes de recepción y un correlativo, por ejemplo ' + mes + ' - 01.');
+    }
+    cabecera.codigo_recepcion = codigo;
     const errorHorario = validarHorarioActa(cabecera);
     if (errorHorario) return mostrarAlertaActa(errorHorario);
     // El acta conserva las horas de calendario escritas, almacenadas con sufijo UTC.
@@ -188,9 +194,9 @@ async function guardarActa(e) {
     }
     btn.disabled = true;
     try {
-        const { data: recepcionId, error } = actaId
-            ? await supabaseClient.rpc('actualizar_acta_completa', { p_recepcion_id:actaId, p_cabecera:cabecera, p_detalles:detalles })
-            : await supabaseClient.rpc('registrar_recepcion_completa', { p_cabecera:cabecera, p_detalles:detalles });
+        const { data: recepcionId, error } = await supabaseClient.rpc('guardar_acta_con_codigo', {
+            p_recepcion_id: actaId || null, p_cabecera: cabecera, p_detalles: detalles
+        });
         if (error) throw error;
         await registrarAuditoria(actaId ? 'UPDATE' : 'INSERT', 'recepciones', actaId || recepcionId,
             `Acta ${cabecera.guia_numero} con ${detalles.length} producto(s); Kardex actualizado`);
@@ -202,8 +208,11 @@ async function guardarActa(e) {
         reiniciarFormularioActa();
         await cargarRecepciones();
     } catch (err) {
+        if (err?.code === '23505' && err.message.includes('recepcion_codigo_anual')) {
+            return alert('Ya existe un acta con ese código en el año de recepción.');
+        }
         manejarErrorSupabase(err, err?.code === 'PGRST202'
-            ? `Falta ejecutar ${actaId ? 'sql/migracion_edicion_actas.sql' : 'sql/migracion_actas_kardex_excel.sql'} en Supabase.`
+            ? 'Falta ejecutar sql/migracion_codigo_recepcion.sql en Supabase.'
             : `No se pudo ${actaId ? 'actualizar' : 'registrar'} el acta: ${err?.message || 'error desconocido'}`);
     } finally { btn.disabled = false; }
 }
@@ -211,6 +220,7 @@ async function guardarActa(e) {
 function reiniciarFormularioActa() {
     const form = document.getElementById('form-recepcion');
     form.reset();
+    document.getElementById('rc-codigo').parentElement.hidden = false;
     document.getElementById('rc-id').value = '';
     document.getElementById('rc-fecha').value = fechaActualLima();
     mostrarAlertaActa();
@@ -257,7 +267,7 @@ async function cargarRecepciones() {
         // Comparar el código sin separadores en todas las páginas del periodo solicitado.
         for (let inicio=0;;) {
             let consulta = supabaseClient.from('recepciones')
-                .select('id,fecha,created_at,guia_numero,proveedor,tipo_ingreso,usuario_registro,recepcion_detalle(count)');
+                .select('id,fecha,created_at,codigo_recepcion,guia_numero,proveedor,tipo_ingreso,usuario_registro,recepcion_detalle(count)');
             if (registro) {
                 if (desde) consulta = consulta.gte('created_at', desde+'T00:00:00-05:00');
                 if (hasta) {
@@ -296,13 +306,13 @@ function pintarActas(limite) {
         ? `Mostrando ${Math.min(limite,total)} de ${total} actas.`
         : 'Sin coincidencias. Revisa el número, el tipo de fecha o limpia los filtros.';
     document.querySelector('#tabla-recepciones tbody').innerHTML = ACTAS_CACHE.length ? ACTAS_CACHE.slice(0,limite).map(r => `<tr>
-        <td>${escapar(r.fecha?.split('-').reverse().join('/'))}</td><td>${r.created_at ? formatoRegistro.format(new Date(r.created_at)) : '—'}</td><td>${escapar(r.guia_numero)}</td><td>${escapar(r.proveedor)}</td><td>${escapar(r.tipo_ingreso)}</td>
+        <td>${r.codigo_recepcion ? `${escapar(r.codigo_recepcion)}<button type="button" class="btn btn-link btn-sm editar-codigo solo-escritura" data-id="${r.id}" aria-label="Editar código de recepción"><i class="fas fa-pen"></i></button>` : '—'}</td><td>${escapar(r.fecha?.split('-').reverse().join('/'))}</td><td>${r.created_at ? formatoRegistro.format(new Date(r.created_at)) : '—'}</td><td>${escapar(r.guia_numero)}</td><td>${escapar(r.proveedor)}</td><td>${escapar(r.tipo_ingreso)}</td>
         <td>${r.recepcion_detalle?.[0]?.count ?? r.recepcion_detalle?.length ?? 0}</td><td>${escapar(r.usuario_registro)}</td><td class="text-nowrap">
         <button class="btn btn-info btn-sm ver-acta" data-id="${r.id}"><i class="fas fa-eye"></i> Ver</button>
         <button class="btn btn-success btn-sm descargar-acta" data-id="${r.id}"><i class="fas fa-file-excel"></i> Excel</button>
         <button class="btn btn-outline-primary btn-sm editar-acta solo-escritura" data-id="${r.id}"><i class="fas fa-pen"></i> Editar</button>
         <button class="btn btn-outline-danger btn-sm eliminar-acta solo-escritura" data-id="${r.id}"><i class="fas fa-trash"></i> Eliminar</button></td></tr>`).join('') :
-        '<tr><td colspan="8">No se encontraron actas.</td></tr>';
+        '<tr><td colspan="9">No se encontraron actas.</td></tr>';
     if (JSON.parse(localStorage.getItem('sesion_usuario') || 'null')?.rol === 'auxiliar') {
         document.querySelectorAll('#tabla-recepciones .solo-escritura').forEach(boton => boton.style.display = 'none');
     }
@@ -349,10 +359,33 @@ async function completarProductosActa(acta, detalles) {
 }
 
 async function manejarAccionActa(e) {
-    const boton = e.target.closest('.ver-acta, .descargar-acta, .editar-acta, .eliminar-acta');
+    const boton = e.target.closest('.editar-codigo, .ver-acta, .descargar-acta, .editar-acta, .eliminar-acta');
     if (!boton) return;
     const sesion = JSON.parse(localStorage.getItem('sesion_usuario') || 'null');
     if ((boton.classList.contains('editar-acta') || boton.classList.contains('eliminar-acta')) && sesion?.rol === 'auxiliar') return;
+    if (boton.classList.contains('editar-codigo')) {
+        if (!sesion || sesion.rol === 'auxiliar') return;
+        const acta = ACTAS_CACHE.find(item => item.id === boton.dataset.id);
+        if (!acta) return;
+        const valor = prompt('Código de recepción (mes - correlativo)', acta.codigo_recepcion);
+        if (valor === null) return;
+        const codigo = valor.trim().replace(/\s*-\s*/, ' - ');
+        if (codigo === acta.codigo_recepcion) return;
+        if (!codigo) return alert('Ingresa un código de recepción.');
+        try {
+            const { error } = await supabaseClient.from('recepciones')
+                .update({codigo_recepcion:codigo}).eq('id',acta.id)
+                .eq('codigo_recepcion',acta.codigo_recepcion).select('id').single();
+            if (error) throw error;
+            await registrarAuditoria('UPDATE','recepciones',acta.id,
+                'Código de recepción de ' + acta.codigo_recepcion + ' a ' + codigo);
+            await cargarRecepciones();
+        } catch (err) {
+            if (err.code === '23505') return alert('Ese código ya existe en el año de recepción.');
+            manejarErrorSupabase(err, 'No se pudo cambiar el código. Usa el formato ' + acta.fecha.slice(5,7) + ' - 01.');
+        }
+        return;
+    }
     if (boton.classList.contains('eliminar-acta')) {
         const acta = ACTAS_CACHE.find(item => item.id === boton.dataset.id);
         if (!confirm(`¿Eliminar el acta ${acta?.guia_numero || ''}? Se quitarán sus ingresos y se recalculará el stock. Las salidas se conservarán y, si están vinculadas a esta acta, pasarán a otra acta anterior del mismo producto y lote con saldo suficiente.`)) return;
@@ -380,8 +413,9 @@ async function manejarAccionActa(e) {
 }
 
 function cargarActaEnFormulario(acta) {
+    document.getElementById('rc-codigo').parentElement.hidden = !acta.codigo_recepcion;
     const campos = {
-        'rc-guia':acta.guia_numero, 'rc-proveedor':acta.proveedor, 'rc-fecha':acta.fecha,
+        'rc-codigo':acta.codigo_recepcion, 'rc-guia':acta.guia_numero, 'rc-proveedor':acta.proveedor, 'rc-fecha':acta.fecha,
         'rc-tipo':acta.tipo_ingreso, 'rc-transportista':acta.transportista_nombre,
         'rc-entrega-inicio':acta.entrega_inicio?.slice(0, 16), 'rc-entrega-termino':acta.entrega_termino?.slice(0, 16),
         'rc-recibido-por':acta.recibido_por, 'rc-recepcion-inicio':acta.recepcion_inicio?.slice(0, 16),

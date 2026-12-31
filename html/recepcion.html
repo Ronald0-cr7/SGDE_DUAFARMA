@@ -92,6 +92,7 @@
             <div class="col-md-3 mb-3"><label>N° Guía / Factura</label><input type="text" class="form-control" id="rc-guia" required></div>
             <div class="col-md-3 mb-3"><label>Proveedor</label><input type="text" class="form-control" id="rc-proveedor" required></div>
             <div class="col-md-3 mb-3"><label>Fecha de recepción</label><input type="date" class="form-control" id="rc-fecha" required></div>
+            <div class="col-md-3 mb-3"><label for="rc-codigo">Código de recepción</label><input type="text" class="form-control" id="rc-codigo" placeholder="Automático, ej. 12 - 01" maxlength="14"><small>Mes - correlativo. Al crear, déjalo vacío para asignarlo automáticamente.</small></div>
             <div class="col-md-3 mb-3"><label>Tipo de ingreso</label><select class="form-control" id="rc-tipo" required><option>COMPRA LOCAL</option><option>IMPORTACIÓN</option><option>OTROS</option></select></div>
           </div>
 
@@ -143,7 +144,7 @@
         <p id="estado-actas" role="status"></p>
         <div class="table-responsive">
         <table class="table table-bordered" id="tabla-recepciones">
-            <thead><tr><th>Recepción</th><th>Registro</th><th>Guía / Factura</th><th>Proveedor</th><th>Tipo</th><th>Productos</th><th>Registrado por</th><th>Acciones</th></tr></thead>
+            <thead><tr><th>Código de recepción</th><th>Recepción</th><th>Registro</th><th>Guía / Factura</th><th>Proveedor</th><th>Tipo</th><th>Productos</th><th>Registrado por</th><th>Acciones</th></tr></thead>
             <tbody></tbody>
         </table>
         </div>
@@ -170,7 +171,7 @@
 <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script src="../js/supabaseClient.js"></script>
 <script src="../js/rol_guard.js"></script>
-<script src="../js/exportacionExcel.js?v=20261229"></script>
-<script src="../js/recepcion.js?v=20261229"></script>
+<script src="../js/exportacionExcel.js?v=20261230c"></script>
+<script src="../js/recepcion.js?v=20261230c"></script>
 </body>
 </html>

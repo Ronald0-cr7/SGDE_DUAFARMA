@@ -327,6 +327,23 @@ const ExcelJS=require('../.test-tools/node_modules/exceljs');
         create function auth.uid() returns uuid language sql as $$select id from auth.users limit 1$$;
         update usuarios set auth_user_id=auth.uid() where username='admin';`);
     await db.exec(sql('migracion_mejoras_26122026.sql'));
+    await db.exec(`insert into recepciones(fecha,guia_numero,proveedor,usuario_registro,created_at) values
+        ('2026-12-31','PRE','Proveedor','admin','2026-12-23 04:59:59+00'),
+        ('2026-12-22','POST','Proveedor','admin','2026-12-23 05:00:00+00')`);
+    await db.exec(sql('migracion_codigo_recepcion.sql'));
+    await db.exec("update recepciones set codigo_recepcion='12 - 70' where guia_numero='PRE'");
+    assert.equal((await db.query("select codigo_recepcion from recepciones where guia_numero='PRE'")).rows[0].codigo_recepcion,null);
+    assert.equal((await db.query("select codigo_recepcion from recepciones where guia_numero='POST'")).rows[0].codigo_recepcion,'12 - 01');
+    const guardarCodigo = async (id, guia, codigo) => (await db.query(
+        'select guardar_acta_con_codigo($1,$2,$3) id',
+        [id,JSON.stringify({...cabecera(guia),fecha:'2030-12-01',codigo_recepcion:codigo}),JSON.stringify([{...detalle(1)[0],lote:'DIC-TEST'}])]
+    )).rows[0].id;
+    const leerCodigo = async id => (await db.query('select codigo_recepcion from recepciones where id=$1',[id])).rows[0].codigo_recepcion;
+    const dic = await guardarCodigo(null,'DIC-A','');
+    assert.equal(await leerCodigo(dic),'12 - 01');
+    await guardarCodigo(dic,'DIC-A','12 - 07');
+    assert.equal(await leerCodigo(dic),'12 - 07');
+    await assert.rejects(guardarCodigo(null,'DIC-B','12 - 07'),/recepcion_codigo_anual/);
     const inicial=await total();
     const modificado=[{...detalle(23)[0],fabricante:'Laboratorio Z',procedencia:'Chile',lote:'Z99'}];
     const crearZ=async guia=>(await db.query('select registrar_recepcion_completa($1,$2) id',
