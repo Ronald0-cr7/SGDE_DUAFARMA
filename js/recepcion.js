@@ -234,7 +234,7 @@ function reiniciarFormularioActa() {
 let consultaActas = 0;
 let limiteActas = 25;
 const formatoRegistro = new Intl.DateTimeFormat('es-PE', {
-    timeZone:'America/Lima', day:'2-digit', month:'2-digit', year:'numeric'
+    timeZone:'America/Lima', day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit', hourCycle:'h23'
 });
 
 function codigoActa(valor) {
